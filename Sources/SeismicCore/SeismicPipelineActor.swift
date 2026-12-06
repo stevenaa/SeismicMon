@@ -189,33 +189,39 @@ public actor SeismicPipelineActor {
         spectrogramSensitivity: Double = 0.0,
         maxDisplayPoints: Int = 2048
     ) -> WaveformSnapshot {
-        let raw = buffer.samplesSlice(inWindow: windowSeconds)
+        // Include a 10s off-screen warm-up margin so the IIR filter settles before the visible left edge.
+        let rawWithWarmup = buffer.samplesSlice(inWindow: windowSeconds + 10.0)
         let filterSpec = SeismicFilter.resolveSpec(mode: filterMode, channel: channelCode, sampleRate: sampleRate)
-        let filteredSamples = SeismicFilter.apply(raw, spec: filterSpec, sampleRate: sampleRate)
+        let filteredWithWarmup = SeismicFilter.apply(rawWithWarmup, spec: filterSpec, sampleRate: sampleRate)
+
+        let filteredSamples: ArraySlice<WaveformSample>
+        if let newestTime = filteredWithWarmup.last?.time {
+            let visibleStart = newestTime.addingTimeInterval(-windowSeconds)
+            if let firstVisible = filteredWithWarmup.firstIndex(where: { $0.time >= visibleStart }) {
+                filteredSamples = filteredWithWarmup[firstVisible...]
+            } else {
+                filteredSamples = filteredWithWarmup[filteredWithWarmup.endIndex...]
+            }
+        } else {
+            filteredSamples = filteredWithWarmup[filteredWithWarmup.endIndex...]
+        }
+
         let stats = computeStats(for: filteredSamples, baseStats: buffer.stats(inWindow: windowSeconds))
         let triggers = buffer.triggerEvents
 
         let displaySamples: [WaveformSample]
-        if filteredSamples.count > maxDisplayPoints && maxDisplayPoints >= 4 {
-            // Min/max envelope decimation off the main thread
+        if filteredSamples.count > maxDisplayPoints && maxDisplayPoints >= 4, windowSeconds > 0 {
+            // Time-anchored min/max decimation: bucket by absolute UTC time so buckets never shift as samples scroll off the left edge.
             let bucketCount = maxDisplayPoints / 2
-            let strideSize = Double(filteredSamples.count) / Double(bucketCount)
+            let bucketDuration = windowSeconds / Double(bucketCount)
             var decimated: [WaveformSample] = []
             decimated.reserveCapacity(bucketCount * 2)
 
-            for b in 0..<bucketCount {
-                let start = Int(Double(b) * strideSize)
-                let end = min(filteredSamples.count, Int(Double(b + 1) * strideSize))
-                guard start < end else { continue }
-                var minS = filteredSamples[start]
-                var maxS = filteredSamples[start]
-                var i = start + 1
-                while i < end {
-                    let s = filteredSamples[i]
-                    if s.value < minS.value { minS = s }
-                    if s.value > maxS.value { maxS = s }
-                    i += 1
-                }
+            var currentBucket: Int64?
+            var minS = filteredSamples[filteredSamples.startIndex]
+            var maxS = minS
+
+            func flushBucket() {
                 if minS.time <= maxS.time {
                     decimated.append(minS)
                     if maxS.time != minS.time { decimated.append(maxS) }
@@ -224,9 +230,31 @@ public actor SeismicPipelineActor {
                     decimated.append(minS)
                 }
             }
+
+            for s in filteredSamples {
+                let b = Int64(floor(s.time.timeIntervalSinceReferenceDate / bucketDuration))
+                if let active = currentBucket {
+                    if b == active {
+                        if s.value < minS.value { minS = s }
+                        if s.value > maxS.value { maxS = s }
+                    } else {
+                        flushBucket()
+                        currentBucket = b
+                        minS = s
+                        maxS = s
+                    }
+                } else {
+                    currentBucket = b
+                    minS = s
+                    maxS = s
+                }
+            }
+            if currentBucket != nil {
+                flushBucket()
+            }
             displaySamples = decimated
         } else {
-            displaySamples = filteredSamples
+            displaySamples = Array(filteredSamples)
         }
 
         let spec: SpectrogramData
@@ -241,7 +269,7 @@ public actor SeismicPipelineActor {
             )
             if configChanged || (now - lastSpectrogramCompute >= .milliseconds(250)) {
                 spec = computeSpectrogram(
-                    from: filteredSamples[...],
+                    from: filteredSamples,
                     windowSeconds: windowSeconds,
                     sampleRate: sampleRate,
                     fftSize: spectrogramFFTSize,
@@ -275,7 +303,7 @@ public actor SeismicPipelineActor {
         )
     }
 
-    private func computeStats(for samples: [WaveformSample], baseStats: WaveformStats) -> WaveformStats {
+    private func computeStats(for samples: ArraySlice<WaveformSample>, baseStats: WaveformStats) -> WaveformStats {
         guard !samples.isEmpty else { return .empty }
         var minV = Double.infinity
         var maxV = -Double.infinity

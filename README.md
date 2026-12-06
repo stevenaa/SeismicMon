@@ -9,7 +9,7 @@ A native macOS SwiftUI + Metal application for monitoring real-time online seism
   - Full miniSEED 2.4 parser supporting **Steim-1**, **Steim-2**, Int16, Int32, Float32, and Float64 encodings, plus Blockette 1000/1001.
 - **Metal GPU Waveform Renderer & Real-Time Spectrogram**
   - Hardware-accelerated `MTKView` (`Metal` / `MetalKit`) waveform rendering with runtime-compiled MSL shaders, reusable `MTLBuffer` and persistent vertex storage, gridlines, UTC timestamps, STA/LTA trigger markers, and hover sample inspection.
-  - Background `SeismicPipelineActor` handles sample buffering, station-aware 2nd-order Butterworth IIR filtering (**Auto** by channel type `HHZ`/`BHZ`/`LHZ`, manual presets, or **Off**), min/max decimation, RMS/peak-to-peak stats, and steady `1×` real-time drum-recorder playout pacing.
+  - Background `SeismicPipelineActor` handles sample buffering, station-aware 2nd-order Butterworth IIR filtering (**Auto** by channel type `HHZ`/`BHZ`/`LHZ`, manual presets, or **Off**) with a 10s off-screen warm-up margin, time-anchored min/max decimation for glitch-free left-edge scrolling, RMS/peak-to-peak stats, and steady `1×` real-time drum-recorder playout pacing.
   - GPU-rendered `MTKView` (`r8Unorm` texture + Metal fragment colormap shader) time-aligned `Accelerate` (`vDSP`) `0–50 Hz` STFT spectrogram with configurable FFT window size (`64`, `128`, `256`, `512`, `1024 pt`), **Auto** percentile contrast scaling, **Sensitivity** slider (`-25` to `+25 dB`), and resizable panel height.
 - **Automatic STA/LTA & USGS 24-Hour Earthquakes**
   - Recursive STA (~1s) / LTA (~30s) trigger detection (`3.5×` trigger, `1.8×` detrigger) with live trigger log and visual trace highlighting.
