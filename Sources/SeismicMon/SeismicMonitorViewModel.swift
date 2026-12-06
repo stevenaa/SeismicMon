@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Metal
 import Observation
@@ -38,6 +39,26 @@ public enum StationSortOption: String, CaseIterable, Identifiable, Sendable {
     public var id: String { rawValue }
 }
 
+public enum WaveformSpeedOption: Double, CaseIterable, Identifiable, Sendable {
+    case half = 0.5
+    case realTime = 1.0
+    case double = 2.0
+    case quadruple = 4.0
+    case instant = 0.0
+
+    public var id: Double { rawValue }
+
+    public var label: String {
+        switch self {
+        case .half: return "0.5×"
+        case .realTime: return "1× (Drum)"
+        case .double: return "2×"
+        case .quadruple: return "4×"
+        case .instant: return "Instant"
+        }
+    }
+}
+
 public enum TimeWindowOption: TimeInterval, CaseIterable, Identifiable, Sendable {
     case thirtySeconds = 30
     case oneMinute = 60
@@ -72,30 +93,31 @@ public struct PacketLogEntry: Identifiable, Sendable {
 @Observable
 public final class SeismicMonitorViewModel {
     // Source configuration
-    public var host: String = SeedLinkEndpoint.earthScope.host
-    public var portString: String = "18000"
-    public var network: String = "IU"
-    public var station: String = "ANMO"
-    public var location: String = "00"
-    public var channel: String = "BHZ"
-    public var selectedStationName: String = "Albuquerque, New Mexico, USA"
+    public var host: String = SeedLinkEndpoint.earthScope.host { didSet { saveState() } }
+    public var portString: String = "18000" { didSet { saveState() } }
+    public var network: String = "IU" { didSet { saveState() } }
+    public var station: String = "ANMO" { didSet { saveState() } }
+    public var location: String = "00" { didSet { saveState() } }
+    public var channel: String = "BHZ" { didSet { saveState() } }
+    public var selectedStationName: String = "Albuquerque, New Mexico, USA" { didSet { saveState() } }
 
     // Map & station catalog
     public var stations: [SeismicStation] = SeismicStationCatalog.builtInStations
-    public var selectedStationID: String? = "IU.ANMO.00.BHZ"
-    public var stationSearchText: String = ""
-    public var stationSortOption: StationSortOption = .network
-    public var stationSortAscending: Bool = true
-    public var showStationList: Bool = false
+    public var selectedStationID: String? = "IU.ANMO.00.BHZ" { didSet { saveState() } }
+    public var stationSearchText: String = "" { didSet { saveState() } }
+    public var stationSortOption: StationSortOption = .network { didSet { saveState() } }
+    public var stationSortAscending: Bool = true { didSet { saveState() } }
+    public var showStationList: Bool = false { didSet { saveState() } }
     public var isLoadingStations: Bool = false
-    public var showStationMap: Bool = true
-    public var mapHeight: CGFloat = 240
+    public var showStationMap: Bool = true { didSet { saveState() } }
+    public var mapHeight: CGFloat = 240 { didSet { saveState() } }
 
     // Display configuration
-    public var timeWindow: TimeWindowOption = .fiveMinutes
-    public var demean: Bool = true
-    public var autoScale: Bool = true
-    public var manualHalfRange: Double = 2000
+    public var timeWindow: TimeWindowOption = .fiveMinutes { didSet { saveState() } }
+    public var waveformSpeed: WaveformSpeedOption = .realTime { didSet { saveState() } }
+    public var demean: Bool = true { didSet { saveState() } }
+    public var autoScale: Bool = true { didSet { saveState() } }
+    public var manualHalfRange: Double = 2000 { didSet { saveState() } }
 
     // Live state
     public private(set) var connectionState: ConnectionState = .disconnected
@@ -120,13 +142,127 @@ public final class SeismicMonitorViewModel {
     private var playoutTask: Task<Void, Never>?
 
     public private(set) var gpuDeviceName: String = "Metal GPU"
+    private var isRestoringState = false
+
+    private enum StateKeys {
+        static let host = "seismicmon.host"
+        static let port = "seismicmon.port"
+        static let network = "seismicmon.network"
+        static let station = "seismicmon.station"
+        static let location = "seismicmon.location"
+        static let channel = "seismicmon.channel"
+        static let selectedStationName = "seismicmon.selectedStationName"
+        static let selectedStationID = "seismicmon.selectedStationID"
+        static let stationSearchText = "seismicmon.stationSearchText"
+        static let stationSortOption = "seismicmon.stationSortOption"
+        static let stationSortAscending = "seismicmon.stationSortAscending"
+        static let showStationList = "seismicmon.showStationList"
+        static let showStationMap = "seismicmon.showStationMap"
+        static let mapHeight = "seismicmon.mapHeight"
+        static let timeWindow = "seismicmon.timeWindow"
+        static let waveformSpeed = "seismicmon.waveformSpeed"
+        static let demean = "seismicmon.demean"
+        static let autoScale = "seismicmon.autoScale"
+        static let manualHalfRange = "seismicmon.manualHalfRange"
+        static let wasStreaming = "seismicmon.wasStreaming"
+    }
 
     public init() {
+        restoreState()
         Task.detached(priority: .utility) { [weak self] in
             let name = MTLCreateSystemDefaultDevice()?.name ?? "Software"
             await MainActor.run {
                 self?.gpuDeviceName = name
             }
+        }
+        if UserDefaults.standard.bool(forKey: StateKeys.wasStreaming) {
+            Task { @MainActor [weak self] in
+                self?.connect()
+            }
+        }
+    }
+
+    public func saveState(wasStreamingOverride: Bool? = nil) {
+        guard !isRestoringState else { return }
+        let defaults = UserDefaults.standard
+        defaults.set(host, forKey: StateKeys.host)
+        defaults.set(portString, forKey: StateKeys.port)
+        defaults.set(network, forKey: StateKeys.network)
+        defaults.set(station, forKey: StateKeys.station)
+        defaults.set(location, forKey: StateKeys.location)
+        defaults.set(channel, forKey: StateKeys.channel)
+        defaults.set(selectedStationName, forKey: StateKeys.selectedStationName)
+        defaults.set(selectedStationID, forKey: StateKeys.selectedStationID)
+        defaults.set(stationSearchText, forKey: StateKeys.stationSearchText)
+        defaults.set(stationSortOption.rawValue, forKey: StateKeys.stationSortOption)
+        defaults.set(stationSortAscending, forKey: StateKeys.stationSortAscending)
+        defaults.set(showStationList, forKey: StateKeys.showStationList)
+        defaults.set(showStationMap, forKey: StateKeys.showStationMap)
+        defaults.set(Double(mapHeight), forKey: StateKeys.mapHeight)
+        defaults.set(timeWindow.rawValue, forKey: StateKeys.timeWindow)
+        defaults.set(waveformSpeed.rawValue, forKey: StateKeys.waveformSpeed)
+        defaults.set(demean, forKey: StateKeys.demean)
+        defaults.set(autoScale, forKey: StateKeys.autoScale)
+        defaults.set(manualHalfRange, forKey: StateKeys.manualHalfRange)
+        if let wasStreamingOverride {
+            defaults.set(wasStreamingOverride, forKey: StateKeys.wasStreaming)
+        }
+    }
+
+    private func restoreState() {
+        isRestoringState = true
+        defer { isRestoringState = false }
+        let defaults = UserDefaults.standard
+
+        if let v = defaults.string(forKey: StateKeys.host), !v.isEmpty { host = v }
+        if let v = defaults.string(forKey: StateKeys.port), !v.isEmpty { portString = v }
+        if let v = defaults.string(forKey: StateKeys.network), !v.isEmpty { network = v }
+        if let v = defaults.string(forKey: StateKeys.station), !v.isEmpty { station = v }
+        if defaults.object(forKey: StateKeys.location) != nil {
+            location = defaults.string(forKey: StateKeys.location) ?? ""
+        }
+        if let v = defaults.string(forKey: StateKeys.channel), !v.isEmpty { channel = v }
+        if let v = defaults.string(forKey: StateKeys.selectedStationName), !v.isEmpty { selectedStationName = v }
+        if defaults.object(forKey: StateKeys.selectedStationID) != nil {
+            selectedStationID = defaults.string(forKey: StateKeys.selectedStationID)
+        }
+        if let v = defaults.string(forKey: StateKeys.stationSearchText) { stationSearchText = v }
+        if let rawSort = defaults.string(forKey: StateKeys.stationSortOption),
+           let opt = StationSortOption(rawValue: rawSort) {
+            stationSortOption = opt
+        }
+        if defaults.object(forKey: StateKeys.stationSortAscending) != nil {
+            stationSortAscending = defaults.bool(forKey: StateKeys.stationSortAscending)
+        }
+        if defaults.object(forKey: StateKeys.showStationList) != nil {
+            showStationList = defaults.bool(forKey: StateKeys.showStationList)
+        }
+        if defaults.object(forKey: StateKeys.showStationMap) != nil {
+            showStationMap = defaults.bool(forKey: StateKeys.showStationMap)
+        }
+        let savedMapH = defaults.double(forKey: StateKeys.mapHeight)
+        if savedMapH >= 100 {
+            mapHeight = CGFloat(savedMapH)
+        }
+        let savedWin = defaults.double(forKey: StateKeys.timeWindow)
+        if let winOpt = TimeWindowOption(rawValue: savedWin) {
+            timeWindow = winOpt
+        }
+        if defaults.object(forKey: StateKeys.waveformSpeed) != nil {
+            let savedSpeed = defaults.double(forKey: StateKeys.waveformSpeed)
+            if let speedOpt = WaveformSpeedOption(rawValue: savedSpeed) {
+                waveformSpeed = speedOpt
+            }
+        }
+        if defaults.object(forKey: StateKeys.demean) != nil {
+            demean = defaults.bool(forKey: StateKeys.demean)
+        }
+        if defaults.object(forKey: StateKeys.autoScale) != nil {
+            autoScale = defaults.bool(forKey: StateKeys.autoScale)
+        }
+        let savedRange = defaults.double(forKey: StateKeys.manualHalfRange)
+        if savedRange >= 50 {
+            manualHalfRange = savedRange
         }
     }
 
@@ -199,6 +335,7 @@ public final class SeismicMonitorViewModel {
 
         startLiveSeedLink()
         startPlayoutLoop()
+        saveState(wasStreamingOverride: true)
     }
 
     public func disconnect() {
@@ -208,6 +345,7 @@ public final class SeismicMonitorViewModel {
         streamTask = nil
         seedLinkClient?.disconnect()
         seedLinkClient = nil
+        saveState(wasStreamingOverride: false)
         if case .error = connectionState {
             // keep error visible until next connect
         } else {
@@ -320,7 +458,8 @@ public final class SeismicMonitorViewModel {
             while !Task.isCancelled {
                 guard let self else { break }
                 let win = self.timeWindow.rawValue
-                if let snap = await self.pipeline.tickPlayout(windowSeconds: win) {
+                let spd = self.waveformSpeed.rawValue
+                if let snap = await self.pipeline.tickPlayout(speedMultiplier: spd, windowSeconds: win) {
                     self.applySnapshot(snap)
                 }
                 try? await Task.sleep(nanoseconds: tickNs)

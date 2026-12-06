@@ -1,6 +1,29 @@
 import AppKit
 import SwiftUI
 
+private struct WindowFrameAutosaveView: NSViewRepresentable {
+    let autosaveName: String
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        DispatchQueue.main.async {
+            if let window = view.window, window.frameAutosaveName != autosaveName {
+                window.setFrameUsingName(autosaveName)
+                window.setFrameAutosaveName(autosaveName)
+            }
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {}
+}
+
+private extension View {
+    func autosaveWindowFrame(_ name: String) -> some View {
+        background(WindowFrameAutosaveView(autosaveName: name))
+    }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApplication.shared.setActivationPolicy(.regular)
@@ -18,6 +41,7 @@ struct SeismicMonApp: App {
         WindowGroup("SeismicMon — Real-Time Seismometer") {
             ContentView(vm: viewModel)
                 .frame(minWidth: 960, minHeight: 620)
+                .autosaveWindowFrame("SeismicMonMainWindow")
         }
         .defaultSize(width: 1180, height: 740)
         .commands {
@@ -44,6 +68,7 @@ struct SeismicMonApp: App {
         Window("Server Connection Data", id: "connection-inspector") {
             ConnectionInspectorView(vm: viewModel)
                 .frame(minWidth: 720, minHeight: 460)
+                .autosaveWindowFrame("SeismicMonConnectionInspector")
         }
         .defaultSize(width: 860, height: 540)
 

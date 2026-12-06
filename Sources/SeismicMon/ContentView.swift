@@ -135,6 +135,14 @@ struct ContentView: View {
                 .pickerStyle(.segmented)
                 .frame(width: 210)
 
+                Picker("Speed", selection: $vm.waveformSpeed) {
+                    ForEach(WaveformSpeedOption.allCases) { opt in
+                        Text(opt.label).tag(opt)
+                    }
+                }
+                .frame(width: 115)
+                .help("Waveform drawing speed")
+
                 Toggle("Demean", isOn: $vm.demean)
                     .toggleStyle(.checkbox)
 

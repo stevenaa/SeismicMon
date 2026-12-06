@@ -68,8 +68,8 @@ public actor SeismicPipelineActor {
         }
     }
 
-    /// Drains samples from the playout queue at an exact 1.0x real-time drum-recorder pace.
-    public func tickPlayout(windowSeconds: TimeInterval, maxDisplayPoints: Int = 2048) -> WaveformSnapshot? {
+    /// Drains samples from the playout queue at the requested speed multiplier (<= 0 drains immediately).
+    public func tickPlayout(speedMultiplier userSpeed: Double = 1.0, windowSeconds: TimeInterval, maxDisplayPoints: Int = 2048) -> WaveformSnapshot? {
         let now = ContinuousClock.now
         let elapsed: TimeInterval
         if let prev = lastPlayoutTick {
@@ -83,23 +83,27 @@ public actor SeismicPipelineActor {
         let available = pendingSamples.count - pendingHead
         guard available > 0 else { return nil }
 
-        // Maintain steady 1.0x drum-recorder speed; only gently nudge if far behind.
-        let bufferedSeconds = Double(available) / max(1.0, sampleRate)
-        let speedMultiplier: Double
-        if bufferedSeconds > 60.0 {
-            speedMultiplier = 1.5
-        } else if bufferedSeconds > 25.0 {
-            speedMultiplier = 1.1
+        let releaseCount: Int
+        if userSpeed <= 0 {
+            releaseCount = available
+            fractionalSampleAccumulator = 0
         } else {
-            speedMultiplier = 1.0
+            let bufferedSeconds = Double(available) / max(1.0, sampleRate)
+            var effectiveSpeed = userSpeed
+            if userSpeed == 1.0 {
+                if bufferedSeconds > 60.0 {
+                    effectiveSpeed = 1.5
+                } else if bufferedSeconds > 25.0 {
+                    effectiveSpeed = 1.1
+                }
+            }
+
+            fractionalSampleAccumulator += sampleRate * elapsed * effectiveSpeed
+            let wholeSamples = Int(fractionalSampleAccumulator)
+            guard wholeSamples >= 1 else { return nil }
+            fractionalSampleAccumulator -= Double(wholeSamples)
+            releaseCount = min(available, wholeSamples)
         }
-
-        fractionalSampleAccumulator += sampleRate * elapsed * speedMultiplier
-        let wholeSamples = Int(fractionalSampleAccumulator)
-        guard wholeSamples >= 1 else { return nil }
-        fractionalSampleAccumulator -= Double(wholeSamples)
-
-        let releaseCount = min(available, wholeSamples)
         let endIdx = pendingHead + releaseCount
         let slice = Array(pendingSamples[pendingHead..<endIdx])
         pendingHead = endIdx
