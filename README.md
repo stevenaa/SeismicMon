@@ -1,4 +1,4 @@
-# SeismicMon
+# SeismicMon (v1.1.0)
 
 A native macOS SwiftUI + Metal application for monitoring real-time online seismometers over the **SeedLink v3** protocol.
 
