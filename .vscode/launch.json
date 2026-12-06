@@ -1,0 +1,44 @@
+{
+    "configurations": [
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:SeismicMon}",
+            "name": "Debug SeismicMon",
+            "target": "SeismicMon",
+            "configuration": "debug",
+            "preLaunchTask": "swift: Build Debug SeismicMon"
+        },
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:SeismicMon}",
+            "name": "Release SeismicMon",
+            "target": "SeismicMon",
+            "configuration": "release",
+            "preLaunchTask": "swift: Build Release SeismicMon"
+        },
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:SeismicMon}",
+            "name": "Debug SeismicVerify",
+            "target": "SeismicVerify",
+            "configuration": "debug",
+            "preLaunchTask": "swift: Build Debug SeismicVerify"
+        },
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:SeismicMon}",
+            "name": "Release SeismicVerify",
+            "target": "SeismicVerify",
+            "configuration": "release",
+            "preLaunchTask": "swift: Build Release SeismicVerify"
+        }
+    ]
+}

@@ -1,0 +1,313 @@
+import SwiftUI
+import SeismicCore
+
+struct ContentView: View {
+    @Bindable var vm: SeismicMonitorViewModel
+
+    var body: some View {
+        HSplitView {
+            sidebar
+                .frame(minWidth: 270, idealWidth: 295, maxWidth: 340)
+            mainDetail
+                .frame(minWidth: 640, maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .preferredColorScheme(.dark)
+        .onChange(of: vm.timeWindow) { _, _ in
+            vm.refreshVisibleState()
+        }
+    }
+
+    private var sidebar: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                // Selected Station summary
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("SELECTED STATION")
+                        .font(.caption.bold())
+                        .foregroundStyle(.secondary)
+
+                    Text(vm.activeStreamTitle)
+                        .font(.system(.title3, design: .monospaced).bold())
+                        .foregroundStyle(.primary)
+
+                    Text(vm.selectedStationName)
+                        .font(.subheadline)
+                        .foregroundStyle(.cyan)
+                        .lineLimit(2)
+
+                    Text("\(vm.host):\(vm.portString)")
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+
+                Divider()
+
+                // Telemetry
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("TELEMETRY")
+                        .font(.caption.bold())
+                        .foregroundStyle(.secondary)
+
+                    telemetryRow("Status", value: vm.connectionState.label)
+                    telemetryRow("Renderer", value: "Metal (\(vm.gpuDeviceName))")
+                    telemetryRow("Sample Rate", value: vm.sampleRate > 0 ? String(format: "%.1f Hz", vm.sampleRate) : "—")
+                    telemetryRow("Encoding", value: vm.encodingName)
+                    telemetryRow("Packets", value: "\(vm.packetCount)")
+                    telemetryRow("Latency", value: vm.latencySeconds.map { String(format: "%.2f s", $0) } ?? "—")
+                }
+
+                Divider()
+
+                // STA/LTA Trigger Log
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("STA/LTA TRIGGERS")
+                            .font(.caption.bold())
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        if vm.stats.isTriggered {
+                            Text("ACTIVE")
+                                .font(.caption2.bold())
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.orange.opacity(0.25), in: Capsule())
+                                .foregroundStyle(.orange)
+                        }
+                    }
+
+                    if vm.triggerEvents.isEmpty {
+                        Text("No triggers detected yet (threshold 3.5x).")
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+                    } else {
+                        ForEach(vm.triggerEvents.prefix(8)) { ev in
+                            HStack {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .foregroundStyle(.orange)
+                                    .font(.caption)
+                                Text(formatTime(ev.startTime))
+                                    .font(.system(.caption, design: .monospaced))
+                                Spacer()
+                                Text(String(format: "%.1fx", ev.peakRatio))
+                                    .font(.system(.caption, design: .monospaced))
+                                    .foregroundStyle(.orange)
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(14)
+        }
+    }
+
+    private var mainDetail: some View {
+        VStack(spacing: 12) {
+            // Header bar
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 8) {
+                        Circle()
+                            .fill(statusColor)
+                            .frame(width: 9, height: 9)
+                        Text(vm.activeStreamTitle)
+                            .font(.title3.bold().monospaced())
+                    }
+                    if !vm.serverBanner.isEmpty {
+                        Text(vm.serverBanner)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    } else if case .error(let msg) = vm.connectionState {
+                        Text(msg)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                            .lineLimit(1)
+                    }
+                }
+
+                Spacer()
+
+                Picker("Window", selection: $vm.timeWindow) {
+                    ForEach(TimeWindowOption.allCases) { opt in
+                        Text(opt.label).tag(opt)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 210)
+
+                Toggle("Demean", isOn: $vm.demean)
+                    .toggleStyle(.checkbox)
+
+                Toggle("Auto Scale", isOn: $vm.autoScale)
+                    .toggleStyle(.checkbox)
+
+                Toggle("Map", isOn: $vm.showStationMap)
+                    .toggleStyle(.checkbox)
+            }
+
+            // Metrics strip
+            HStack(spacing: 10) {
+                metricCard("Latest", value: formatMetric(vm.stats.latestValue), unit: "cts")
+                metricCard("Peak-to-Peak", value: formatMetric(vm.stats.peakToPeak), unit: "cts")
+                metricCard("RMS", value: formatMetric(vm.stats.rmsValue), unit: "cts")
+                metricCard(
+                    "STA / LTA",
+                    value: String(format: "%.2f", vm.stats.staLtaRatio),
+                    unit: vm.stats.isTriggered ? "TRIGGER" : "ratio",
+                    accent: vm.stats.isTriggered ? .orange : .cyan
+                )
+            }
+
+            if !vm.autoScale {
+                HStack {
+                    Text("Manual Scale (±\(Int(vm.manualHalfRange)) cts)")
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                    Slider(value: $vm.manualHalfRange, in: 50...50000)
+                }
+            }
+
+            // Station Map + Movable Separator + Main Seismogram Canvas
+            if vm.showStationMap {
+                GeometryReader { geo in
+                    let maxMapH = max(120, geo.size.height - 160)
+                    let clampedMapH = min(max(100, vm.mapHeight), maxMapH)
+
+                    VStack(spacing: 0) {
+                        StationMapView(vm: vm)
+                            .frame(height: clampedMapH)
+
+                        // Draggable horizontal separator handle
+                        ZStack {
+                            Color.clear
+                                .frame(height: 12)
+                            Capsule()
+                                .fill(Color.white.opacity(0.28))
+                                .frame(width: 44, height: 4)
+                        }
+                        .contentShape(Rectangle())
+                        .onHover { hovering in
+                            if hovering {
+                                NSCursor.resizeUpDown.push()
+                            } else {
+                                NSCursor.pop()
+                            }
+                        }
+                        .gesture(
+                            DragGesture(minimumDistance: 1)
+                                .onChanged { value in
+                                    let next = clampedMapH + value.translation.height
+                                    vm.mapHeight = min(max(100, next), maxMapH)
+                                }
+                        )
+
+                        SeismogramCanvasView(
+                            samples: vm.visibleSamples,
+                            stats: vm.stats,
+                            triggerEvents: vm.triggerEvents,
+                            timeWindow: vm.timeWindow.rawValue,
+                            demean: vm.demean,
+                            autoScale: vm.autoScale,
+                            manualHalfRange: vm.manualHalfRange
+                        )
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                }
+            } else {
+                SeismogramCanvasView(
+                    samples: vm.visibleSamples,
+                    stats: vm.stats,
+                    triggerEvents: vm.triggerEvents,
+                    timeWindow: vm.timeWindow.rawValue,
+                    demean: vm.demean,
+                    autoScale: vm.autoScale,
+                    manualHalfRange: vm.manualHalfRange
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+
+            // Compact Log Footer
+            if let latestLog = vm.logs.first {
+                HStack {
+                    Image(systemName: "terminal")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    Text(latestLog)
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Spacer()
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(Color.white.opacity(0.03), in: RoundedRectangle(cornerRadius: 6))
+            }
+        }
+        .padding(14)
+    }
+
+    private var statusColor: Color {
+        switch vm.connectionState {
+        case .disconnected: return .gray
+        case .connecting: return .yellow
+        case .streaming: return .green
+        case .error: return .red
+        }
+    }
+
+    private func labeledField(_ title: String, text: Binding<String>) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(.secondary)
+            TextField(title, text: text)
+                .textFieldStyle(.roundedBorder)
+                .font(.system(.caption, design: .monospaced))
+        }
+    }
+
+    private func telemetryRow(_ label: String, value: String) -> some View {
+        HStack {
+            Text(label)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Spacer()
+            Text(value)
+                .font(.system(.caption, design: .monospaced))
+                .foregroundStyle(.primary)
+        }
+    }
+
+    private func metricCard(_ title: String, value: String, unit: String, accent: Color = .primary) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title.uppercased())
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(.secondary)
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text(value)
+                    .font(.system(size: 18, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(accent)
+                Text(unit)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
+        .background(Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func formatMetric(_ value: Double) -> String {
+        if abs(value) >= 100_000 {
+            return String(format: "%.1fk", value / 1000.0)
+        }
+        return String(format: "%.0f", value)
+    }
+
+    private func formatTime(_ date: Date) -> String {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        f.timeZone = TimeZone(secondsFromGMT: 0)
+        return f.string(from: date) + "Z"
+    }
+}
