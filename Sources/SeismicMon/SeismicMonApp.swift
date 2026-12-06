@@ -72,6 +72,13 @@ struct SeismicMonApp: App {
                     viewModel.clearMapCache()
                 }
             }
+
+            CommandGroup(replacing: .help) {
+                Button("Station Identification Guide...") {
+                    openWindow(id: "station-help")
+                }
+                .keyboardShortcut("/", modifiers: .command)
+            }
         }
 
         Window("Server Connection Data", id: "connection-inspector") {
@@ -87,6 +94,13 @@ struct SeismicMonApp: App {
                 .autosaveWindowFrame("SeismicMonStationDatabase")
         }
         .defaultSize(width: 820, height: 520)
+
+        Window("Station Identification Guide", id: "station-help") {
+            StationHelpView(vm: viewModel)
+                .frame(minWidth: 660, minHeight: 500)
+                .autosaveWindowFrame("SeismicMonStationHelp")
+        }
+        .defaultSize(width: 740, height: 580)
 
         Settings {
             SettingsView(vm: viewModel)
