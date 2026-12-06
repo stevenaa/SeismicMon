@@ -18,164 +18,170 @@ struct ContentView: View {
     }
 
     private var sidebar: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                // Selected Station summary
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("SELECTED STATION")
+        VStack(alignment: .leading, spacing: 14) {
+            // Selected Station summary
+            VStack(alignment: .leading, spacing: 6) {
+                Text("SELECTED STATION")
+                    .font(.caption.bold())
+                    .foregroundStyle(.secondary)
+
+                Text(vm.activeStreamTitle)
+                    .font(.system(.title3, design: .monospaced).bold())
+                    .foregroundStyle(.primary)
+
+                Text(vm.selectedStationName)
+                    .font(.subheadline)
+                    .foregroundStyle(.cyan)
+                    .lineLimit(2)
+
+                Text("\(vm.host):\(vm.portString)")
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundStyle(.secondary)
+            }
+
+            Divider()
+
+            // Telemetry
+            VStack(alignment: .leading, spacing: 6) {
+                Text("TELEMETRY")
+                    .font(.caption.bold())
+                    .foregroundStyle(.secondary)
+
+                telemetryRow("Status", value: vm.connectionState.label)
+                telemetryRow("Renderer", value: "Metal (\(vm.gpuDeviceName))")
+                telemetryRow("CPU", value: String(format: "%.1f%%", vm.cpuUsagePercent))
+                telemetryRow("Memory", value: String(format: "%.1f MB", vm.memoryUsageMB))
+                telemetryRow("Sample Rate", value: vm.sampleRate > 0 ? String(format: "%.1f Hz", vm.sampleRate) : "—")
+                telemetryRow("Filter", value: vm.activeFilterLabel)
+                telemetryRow("Encoding", value: vm.encodingName)
+                telemetryRow("Packets", value: "\(vm.packetCount)")
+                telemetryRow("Latency", value: vm.latencySeconds.map { String(format: "%.2f s", $0) } ?? "—")
+            }
+
+            Divider()
+
+            // STA/LTA Trigger Log
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("STA/LTA TRIGGERS")
                         .font(.caption.bold())
                         .foregroundStyle(.secondary)
-
-                    Text(vm.activeStreamTitle)
-                        .font(.system(.title3, design: .monospaced).bold())
-                        .foregroundStyle(.primary)
-
-                    Text(vm.selectedStationName)
-                        .font(.subheadline)
-                        .foregroundStyle(.cyan)
-                        .lineLimit(2)
-
-                    Text("\(vm.host):\(vm.portString)")
-                        .font(.system(.caption, design: .monospaced))
-                        .foregroundStyle(.secondary)
+                    Spacer()
+                    if vm.stats.isTriggered {
+                        Text("ACTIVE")
+                            .font(.caption2.bold())
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.orange.opacity(0.25), in: Capsule())
+                            .foregroundStyle(.orange)
+                    }
                 }
 
-                Divider()
-
-                // Telemetry
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("TELEMETRY")
-                        .font(.caption.bold())
-                        .foregroundStyle(.secondary)
-
-                    telemetryRow("Status", value: vm.connectionState.label)
-                    telemetryRow("Renderer", value: "Metal (\(vm.gpuDeviceName))")
-                    telemetryRow("CPU", value: String(format: "%.1f%%", vm.cpuUsagePercent))
-                    telemetryRow("Memory", value: String(format: "%.1f MB", vm.memoryUsageMB))
-                    telemetryRow("Sample Rate", value: vm.sampleRate > 0 ? String(format: "%.1f Hz", vm.sampleRate) : "—")
-                    telemetryRow("Encoding", value: vm.encodingName)
-                    telemetryRow("Packets", value: "\(vm.packetCount)")
-                    telemetryRow("Latency", value: vm.latencySeconds.map { String(format: "%.2f s", $0) } ?? "—")
-                }
-
-                Divider()
-
-                // STA/LTA Trigger Log
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text("STA/LTA TRIGGERS")
-                            .font(.caption.bold())
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        if vm.stats.isTriggered {
-                            Text("ACTIVE")
-                                .font(.caption2.bold())
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(Color.orange.opacity(0.25), in: Capsule())
+                if vm.triggerEvents.isEmpty {
+                    Text("No triggers detected yet (threshold 3.5x).")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                } else {
+                    ForEach(vm.triggerEvents.prefix(5)) { ev in
+                        HStack {
+                            Image(systemName: "exclamationmark.triangle.fill")
                                 .foregroundStyle(.orange)
-                        }
-                    }
-
-                    if vm.triggerEvents.isEmpty {
-                        Text("No triggers detected yet (threshold 3.5x).")
-                            .font(.caption)
-                            .foregroundStyle(.tertiary)
-                    } else {
-                        ForEach(vm.triggerEvents.prefix(8)) { ev in
-                            HStack {
-                                Image(systemName: "exclamationmark.triangle.fill")
-                                    .foregroundStyle(.orange)
-                                    .font(.caption)
-                                Text(formatTime(ev.startTime))
-                                    .font(.system(.caption, design: .monospaced))
-                                Spacer()
-                                Text(String(format: "%.1fx", ev.peakRatio))
-                                    .font(.system(.caption, design: .monospaced))
-                                    .foregroundStyle(.orange)
-                            }
-                        }
-                    }
-                }
-
-                Divider()
-
-                // USGS Latest Earthquakes (Last 24 Hours)
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text("USGS EARTHQUAKES (24H)")
-                            .font(.caption.bold())
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        if let updated = vm.lastEarthquakeUpdate {
-                            Text(formatShortTime(updated))
-                                .font(.system(size: 9, design: .monospaced))
-                                .foregroundStyle(.tertiary)
-                        }
-                        Button {
-                            vm.refreshEarthquakes()
-                        } label: {
-                            if vm.isLoadingEarthquakes {
-                                ProgressView()
-                                    .controlSize(.mini)
-                            } else {
-                                Image(systemName: "arrow.clockwise")
-                                    .font(.caption)
-                            }
-                        }
-                        .buttonStyle(.plain)
-                        .help("Refresh USGS 24-hour earthquake feed")
-                    }
-
-                    if let err = vm.earthquakeFeedError, vm.recentEarthquakes.isEmpty {
-                        Text("Feed unavailable: \(err)")
-                            .font(.caption)
-                            .foregroundStyle(.tertiary)
-                    } else if vm.recentEarthquakes.isEmpty {
-                        Text("Loading recent earthquakes...")
-                            .font(.caption)
-                            .foregroundStyle(.tertiary)
-                    } else {
-                        ForEach(vm.recentEarthquakes.prefix(15)) { quake in
-                            let isSelected = (vm.selectedEarthquake?.id == quake.id)
-                            Button {
-                                vm.focusEarthquake(quake)
-                            } label: {
-                                HStack(alignment: .top, spacing: 6) {
-                                    Text(String(format: "M%.1f", quake.magnitude))
-                                        .font(.system(size: 10, weight: .bold, design: .monospaced))
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 2)
-                                        .background(magnitudeColor(quake.magnitude).opacity(0.20), in: RoundedRectangle(cornerRadius: 4))
-                                        .foregroundStyle(magnitudeColor(quake.magnitude))
-
-                                    VStack(alignment: .leading, spacing: 1) {
-                                        Text(quake.place)
-                                            .font(.caption)
-                                            .foregroundStyle(.primary)
-                                            .lineLimit(1)
-                                        Text("\(formatShortTime(quake.time)) · \(String(format: "%.0f km", quake.depthKm))")
-                                            .font(.system(size: 10, design: .monospaced))
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    Spacer(minLength: 0)
-                                }
-                                .padding(.vertical, 2)
-                                .padding(.horizontal, 4)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 5)
-                                        .fill(isSelected ? Color.red.opacity(0.14) : Color.clear)
-                                )
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .help("Center map on earthquake epicenter")
+                                .font(.caption)
+                            Text(formatTime(ev.startTime))
+                                .font(.system(.caption, design: .monospaced))
+                            Spacer()
+                            Text(String(format: "%.1fx", ev.peakRatio))
+                                .font(.system(.caption, design: .monospaced))
+                                .foregroundStyle(.orange)
                         }
                     }
                 }
             }
-            .padding(14)
+
+            Divider()
+
+            // USGS Latest Earthquakes (Last 24 Hours) — independently scrollable
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("USGS EARTHQUAKES (24H · \(vm.recentEarthquakes.count))")
+                        .font(.caption.bold())
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    if let updated = vm.lastEarthquakeUpdate {
+                        Text(formatShortTime(updated))
+                            .font(.system(size: 9, design: .monospaced))
+                            .foregroundStyle(.tertiary)
+                    }
+                    Button {
+                        vm.refreshEarthquakes()
+                    } label: {
+                        if vm.isLoadingEarthquakes {
+                            ProgressView()
+                                .controlSize(.mini)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.caption)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .help("Refresh USGS 24-hour earthquake feed")
+                }
+
+                if let err = vm.earthquakeFeedError, vm.recentEarthquakes.isEmpty {
+                    Text("Feed unavailable: \(err)")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                    Spacer()
+                } else if vm.recentEarthquakes.isEmpty {
+                    Text("Loading recent earthquakes...")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                    Spacer()
+                } else {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 4) {
+                            ForEach(vm.recentEarthquakes) { quake in
+                                let isSelected = (vm.selectedEarthquake?.id == quake.id)
+                                Button {
+                                    vm.focusEarthquake(quake)
+                                } label: {
+                                    HStack(alignment: .top, spacing: 6) {
+                                        Text(String(format: "M%.1f", quake.magnitude))
+                                            .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 2)
+                                            .background(magnitudeColor(quake.magnitude).opacity(0.20), in: RoundedRectangle(cornerRadius: 4))
+                                            .foregroundStyle(magnitudeColor(quake.magnitude))
+
+                                        VStack(alignment: .leading, spacing: 1) {
+                                            Text(quake.place)
+                                                .font(.caption)
+                                                .foregroundStyle(.primary)
+                                                .lineLimit(1)
+                                            Text("\(formatShortTime(quake.time)) · \(String(format: "%.0f km", quake.depthKm))")
+                                                .font(.system(size: 10, design: .monospaced))
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        Spacer(minLength: 0)
+                                    }
+                                    .padding(.vertical, 2)
+                                    .padding(.horizontal, 4)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 5)
+                                            .fill(isSelected ? Color.red.opacity(0.14) : Color.clear)
+                                    )
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .help("Center map on earthquake epicenter")
+                            }
+                        }
+                    }
+                }
+            }
+            .frame(maxHeight: .infinity, alignment: .top)
         }
+        .padding(14)
     }
 
     private var mainDetail: some View {
@@ -212,6 +218,14 @@ struct ContentView: View {
                 }
                 .pickerStyle(.segmented)
                 .frame(width: 210)
+
+                Picker("Filter", selection: $vm.filterMode) {
+                    ForEach(SeismicFilterMode.allCases) { opt in
+                        Text(opt.rawValue).tag(opt)
+                    }
+                }
+                .frame(width: 155)
+                .help("Station-aware Butterworth filter (Auto selects by channel type, or choose Off)")
 
                 Toggle("Demean", isOn: $vm.demean)
                     .toggleStyle(.checkbox)

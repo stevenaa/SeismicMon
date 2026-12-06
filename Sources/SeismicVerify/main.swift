@@ -262,6 +262,32 @@ func testStationDatabaseRoundTrip() throws {
     assertEqual(loaded.count, 1, "loaded station count")
     assertEqual(loaded[0].name, "Albuquerque, New Mexico, USA", "loaded station name")
     assertEqual(loaded[0].station, "ANMO", "loaded station code")
+
+    let now = Date(timeIntervalSince1970: 1_750_000_000)
+    let oldQuake = USGSEarthquake(
+        id: "old1",
+        magnitude: 2.1,
+        place: "Old Event",
+        time: now.addingTimeInterval(-90_000), // 25 hours ago
+        latitude: 35.0,
+        longitude: -120.0,
+        depthKm: 10.0,
+        url: nil
+    )
+    let recentQuake = USGSEarthquake(
+        id: "new1",
+        magnitude: 4.5,
+        place: "Recent Event",
+        time: now,
+        latitude: 36.0,
+        longitude: -121.0,
+        depthKm: 8.0,
+        url: nil
+    )
+    _ = db.mergeEarthquakes([oldQuake])
+    let afterMerge = db.mergeEarthquakes([recentQuake])
+    assertEqual(afterMerge.count, 1, "expired >24h quake evicted")
+    assertEqual(afterMerge[0].id, "new1", "recent quake retained")
     print("PASS: testStationDatabaseRoundTrip")
 }
 

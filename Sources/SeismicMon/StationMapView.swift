@@ -38,6 +38,9 @@ private struct NativeStationMKMapView: NSViewRepresentable {
     let stations: [SeismicStation]
     let stationsVersion: Int
     let selectedID: String?
+    let earthquakes: [USGSEarthquake]
+    let earthquakesVersion: Int
+    let showEarthquakes: Bool
     let selectedEarthquake: USGSEarthquake?
     let useSatellite: Bool
     let showFaultLines: Bool
@@ -97,7 +100,8 @@ private struct NativeStationMKMapView: NSViewRepresentable {
         if coord.lastStationsVersion != stationsVersion {
             coord.lastStationsVersion = stationsVersion
             coord.selectedID = selectedID
-            nsView.removeAnnotations(nsView.annotations)
+            let existingStationAnns = nsView.annotations.compactMap { $0 as? StationAnnotation }
+            nsView.removeAnnotations(existingStationAnns)
             let annotations = stations.map { StationAnnotation(station: $0) }
             coord.annotationsByID = Dictionary(uniqueKeysWithValues: annotations.map { ($0.station.id, $0) })
             nsView.addAnnotations(annotations)
@@ -114,18 +118,31 @@ private struct NativeStationMKMapView: NSViewRepresentable {
             }
         }
 
+        // Sync 24h USGS earthquake overlay markers when feed updates or toggle changes
+        if coord.lastEarthquakesVersion != earthquakesVersion || coord.lastShowEarthquakes != showEarthquakes {
+            coord.lastEarthquakesVersion = earthquakesVersion
+            coord.lastShowEarthquakes = showEarthquakes
+            nsView.removeAnnotations(coord.earthquakeAnnotations)
+            coord.earthquakeAnnotations.removeAll()
+            if showEarthquakes {
+                let quakeAnns = earthquakes.map { EarthquakeAnnotation(quake: $0) }
+                coord.earthquakeAnnotations = quakeAnns
+                coord.earthquakeAnnsByID = Dictionary(uniqueKeysWithValues: quakeAnns.map { ($0.quake.id, $0) })
+                nsView.addAnnotations(quakeAnns)
+            } else {
+                coord.earthquakeAnnsByID.removeAll()
+            }
+        }
+
         if coord.lastEarthquakeID != selectedEarthquake?.id {
             coord.lastEarthquakeID = selectedEarthquake?.id
-            if let existing = coord.earthquakeAnnotation {
-                nsView.removeAnnotation(existing)
-                coord.earthquakeAnnotation = nil
-            }
             if let quake = selectedEarthquake {
-                let ann = EarthquakeAnnotation(quake: quake)
-                coord.earthquakeAnnotation = ann
-                nsView.addAnnotation(ann)
+                let targetCoord = CLLocationCoordinate2D(latitude: quake.latitude, longitude: quake.longitude)
+                if let existingAnn = coord.earthquakeAnnsByID[quake.id] {
+                    nsView.selectAnnotation(existingAnn, animated: true)
+                }
                 let region = MKCoordinateRegion(
-                    center: ann.coordinate,
+                    center: targetCoord,
                     span: MKCoordinateSpan(latitudeDelta: 8.0, longitudeDelta: 8.0)
                 )
                 nsView.setRegion(region, animated: true)
@@ -163,8 +180,11 @@ private struct NativeStationMKMapView: NSViewRepresentable {
         var onSelect: (SeismicStation) -> Void
         var selectedID: String?
         var lastStationsVersion: Int = -1
+        var lastEarthquakesVersion: Int = -1
+        var lastShowEarthquakes: Bool?
         var lastEarthquakeID: String?
-        var earthquakeAnnotation: EarthquakeAnnotation?
+        var earthquakeAnnotations: [EarthquakeAnnotation] = []
+        var earthquakeAnnsByID: [String: EarthquakeAnnotation] = [:]
         var lastShowFaultLines: Bool?
         var lastShowPlateBoundaries: Bool?
         var annotationsByID: [String: StationAnnotation] = [:]
@@ -181,14 +201,25 @@ private struct NativeStationMKMapView: NSViewRepresentable {
                 view.annotation = quakeAnn
                 view.canShowCallout = true
                 view.wantsLayer = true
-                let size: CGFloat = 18
+                let mag = quakeAnn.quake.magnitude
+                let size = CGFloat(min(22.0, max(8.0, 6.0 + mag * 2.4)))
                 view.frame = CGRect(x: 0, y: 0, width: size, height: size)
                 view.layer?.sublayers?.forEach { $0.removeFromSuperlayer() }
                 view.layer?.cornerRadius = size * 0.5
-                view.layer?.backgroundColor = NSColor.systemRed.withAlphaComponent(0.85).cgColor
-                view.layer?.borderColor = NSColor.white.cgColor
-                view.layer?.borderWidth = 2.5
-                view.zPriority = .max
+                let color: NSColor
+                if mag >= 5.0 {
+                    color = .systemRed
+                } else if mag >= 3.5 {
+                    color = .systemOrange
+                } else if mag >= 2.0 {
+                    color = .systemYellow
+                } else {
+                    color = NSColor.systemRed.withAlphaComponent(0.70)
+                }
+                view.layer?.backgroundColor = color.withAlphaComponent(0.82).cgColor
+                view.layer?.borderColor = NSColor.white.withAlphaComponent(0.9).cgColor
+                view.layer?.borderWidth = mag >= 4.0 ? 2.0 : 1.0
+                view.zPriority = mag >= 4.5 ? .max : .defaultUnselected
                 return view
             }
 
@@ -290,6 +321,9 @@ struct StationMapView: View {
                     stations: displayed,
                     stationsVersion: vm.displayedStationsVersion,
                     selectedID: vm.selectedStationID,
+                    earthquakes: vm.recentEarthquakes,
+                    earthquakesVersion: vm.earthquakesVersion,
+                    showEarthquakes: vm.showEarthquakes,
                     selectedEarthquake: vm.selectedEarthquake,
                     useSatellite: vm.useSatelliteMap,
                     showFaultLines: vm.showFaultLines,
@@ -396,6 +430,17 @@ struct StationMapView: View {
                         .tint(vm.showPlateBoundaries ? .orange : .secondary)
                         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 7))
                         .help("Show or hide tectonic plate boundaries")
+
+                        Button {
+                            vm.showEarthquakes.toggle()
+                        } label: {
+                            Label("Quakes", systemImage: "exclamationmark.circle")
+                                .font(.caption)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(vm.showEarthquakes ? .red : .secondary)
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 7))
+                        .help("Show or hide 24-hour USGS earthquakes on map")
 
                         Button {
                             vm.useSatelliteMap.toggle()

@@ -156,12 +156,14 @@ public final class SeismicMonitorViewModel {
     public var spectrogramHeight: CGFloat = 140 { didSet { saveState() } }
     public var showFaultLines: Bool = true { didSet { saveState() } }
     public var showPlateBoundaries: Bool = true { didSet { saveState() } }
+    public var showEarthquakes: Bool = true { didSet { saveState() } }
     public var useSatelliteMap: Bool = false { didSet { saveState() } }
     public var mapHeight: CGFloat = 240
 
     // Display configuration
     public var appTheme: AppThemeOption = .dark { didSet { saveState(); applyAppAppearance() } }
     public var timeWindow: TimeWindowOption = .fiveMinutes { didSet { saveState() } }
+    public var filterMode: SeismicFilterMode = .auto { didSet { saveState(); refreshVisibleState() } }
     public var demean: Bool = true { didSet { saveState() } }
     public var autoScale: Bool = true { didSet { saveState() } }
     public var manualHalfRange: Double = 2000 { didSet { saveState() } }
@@ -172,6 +174,7 @@ public final class SeismicMonitorViewModel {
     public private(set) var packetCount: Int = 0
     public private(set) var sampleRate: Double = 0
     public private(set) var encodingName: String = "—"
+    public private(set) var activeFilterLabel: String = "Auto"
     public private(set) var lastPacketTime: Date?
     public private(set) var latencySeconds: Double?
     public private(set) var visibleSamples: [WaveformSample] = []
@@ -193,6 +196,7 @@ public final class SeismicMonitorViewModel {
     public private(set) var cpuUsagePercent: Double = 0
     public private(set) var memoryUsageMB: Double = 0
     public private(set) var recentEarthquakes: [USGSEarthquake] = []
+    public private(set) var earthquakesVersion: Int = 0
     public var selectedEarthquake: USGSEarthquake?
     public private(set) var isLoadingEarthquakes: Bool = false
     public private(set) var lastEarthquakeUpdate: Date?
@@ -220,10 +224,12 @@ public final class SeismicMonitorViewModel {
         static let spectrogramHeight = "seismicmon.spectrogramHeight"
         static let showFaultLines = "seismicmon.showFaultLines"
         static let showPlateBoundaries = "seismicmon.showPlateBoundaries"
+        static let showEarthquakes = "seismicmon.showEarthquakes"
         static let useSatelliteMap = "seismicmon.useSatelliteMap"
         static let mapHeight = "seismicmon.mapHeight"
         static let appTheme = "seismicmon.appTheme"
         static let timeWindow = "seismicmon.timeWindow"
+        static let filterMode = "seismicmon.filterMode"
         static let demean = "seismicmon.demean"
         static let autoScale = "seismicmon.autoScale"
         static let manualHalfRange = "seismicmon.manualHalfRange"
@@ -237,6 +243,11 @@ public final class SeismicMonitorViewModel {
         if !cachedStations.isEmpty {
             self.stations = cachedStations
             appendLog("Loaded \(cachedStations.count) stations from local database.")
+        }
+        let cachedQuakes = StationDatabase.shared.loadEarthquakes()
+        if !cachedQuakes.isEmpty {
+            self.recentEarthquakes = cachedQuakes
+            self.earthquakesVersion &+= 1
         }
         rebuildDisplayedStations()
         Task.detached(priority: .utility) { [weak self] in
@@ -272,10 +283,12 @@ public final class SeismicMonitorViewModel {
         defaults.set(Double(spectrogramHeight), forKey: StateKeys.spectrogramHeight)
         defaults.set(showFaultLines, forKey: StateKeys.showFaultLines)
         defaults.set(showPlateBoundaries, forKey: StateKeys.showPlateBoundaries)
+        defaults.set(showEarthquakes, forKey: StateKeys.showEarthquakes)
         defaults.set(useSatelliteMap, forKey: StateKeys.useSatelliteMap)
         defaults.set(Double(mapHeight), forKey: StateKeys.mapHeight)
         defaults.set(appTheme.rawValue, forKey: StateKeys.appTheme)
         defaults.set(timeWindow.rawValue, forKey: StateKeys.timeWindow)
+        defaults.set(filterMode.rawValue, forKey: StateKeys.filterMode)
         defaults.set(demean, forKey: StateKeys.demean)
         defaults.set(autoScale, forKey: StateKeys.autoScale)
         defaults.set(manualHalfRange, forKey: StateKeys.manualHalfRange)
@@ -340,6 +353,9 @@ public final class SeismicMonitorViewModel {
         if defaults.object(forKey: StateKeys.showPlateBoundaries) != nil {
             showPlateBoundaries = defaults.bool(forKey: StateKeys.showPlateBoundaries)
         }
+        if defaults.object(forKey: StateKeys.showEarthquakes) != nil {
+            showEarthquakes = defaults.bool(forKey: StateKeys.showEarthquakes)
+        }
         if defaults.object(forKey: StateKeys.useSatelliteMap) != nil {
             useSatelliteMap = defaults.bool(forKey: StateKeys.useSatelliteMap)
         }
@@ -354,6 +370,10 @@ public final class SeismicMonitorViewModel {
         let savedWin = defaults.double(forKey: StateKeys.timeWindow)
         if let winOpt = TimeWindowOption(rawValue: savedWin) {
             timeWindow = winOpt
+        }
+        if let rawFilter = defaults.string(forKey: StateKeys.filterMode),
+           let filterOpt = SeismicFilterMode(rawValue: rawFilter) {
+            filterMode = filterOpt
         }
         if defaults.object(forKey: StateKeys.demean) != nil {
             demean = defaults.bool(forKey: StateKeys.demean)
@@ -487,8 +507,12 @@ public final class SeismicMonitorViewModel {
         earthquakeFeedError = nil
         Task {
             do {
-                let quakes = try await USGSEarthquakeService.fetchLast24Hours(limit: 50)
-                self.recentEarthquakes = quakes
+                let quakes = try await USGSEarthquakeService.fetchLast24Hours()
+                let merged = await Task.detached(priority: .utility) {
+                    StationDatabase.shared.mergeEarthquakes(quakes)
+                }.value
+                self.recentEarthquakes = merged
+                self.earthquakesVersion &+= 1
                 self.lastEarthquakeUpdate = Date()
             } catch {
                 self.earthquakeFeedError = error.localizedDescription
@@ -671,11 +695,12 @@ public final class SeismicMonitorViewModel {
             while !Task.isCancelled {
                 guard let self else { break }
                 let win = self.timeWindow.rawValue
+                let fMode = self.filterMode
                 let wantSpec = self.showSpectrogram
                 let fftSize = self.spectrogramFFTSize.rawValue
                 let specAuto = self.spectrogramAutoScale
                 let specSens = self.spectrogramSensitivity
-                if let snap = await self.pipeline.tickPlayout(speedMultiplier: 1.0, windowSeconds: win, includeSpectrogram: wantSpec, spectrogramFFTSize: fftSize, spectrogramAutoScale: specAuto, spectrogramSensitivity: specSens) {
+                if let snap = await self.pipeline.tickPlayout(speedMultiplier: 1.0, windowSeconds: win, filterMode: fMode, includeSpectrogram: wantSpec, spectrogramFFTSize: fftSize, spectrogramAutoScale: specAuto, spectrogramSensitivity: specSens) {
                     self.applySnapshot(snap)
                 }
                 try? await Task.sleep(nanoseconds: tickNs)
@@ -685,12 +710,13 @@ public final class SeismicMonitorViewModel {
 
     public func refreshVisibleState() {
         let win = timeWindow.rawValue
+        let fMode = filterMode
         let wantSpec = showSpectrogram
         let fftSize = spectrogramFFTSize.rawValue
         let specAuto = spectrogramAutoScale
         let specSens = spectrogramSensitivity
         Task {
-            let snap = await pipeline.snapshot(windowSeconds: win, includeSpectrogram: wantSpec, spectrogramFFTSize: fftSize, spectrogramAutoScale: specAuto, spectrogramSensitivity: specSens)
+            let snap = await pipeline.snapshot(windowSeconds: win, filterMode: fMode, includeSpectrogram: wantSpec, spectrogramFFTSize: fftSize, spectrogramAutoScale: specAuto, spectrogramSensitivity: specSens)
             self.applySnapshot(snap)
         }
     }
@@ -699,6 +725,7 @@ public final class SeismicMonitorViewModel {
         packetCount = snap.packetCount
         sampleRate = snap.sampleRate
         encodingName = snap.encodingName
+        activeFilterLabel = snap.activeFilterLabel
         lastPacketTime = Date()
         latencySeconds = snap.latencySeconds
         visibleSamples = snap.samples

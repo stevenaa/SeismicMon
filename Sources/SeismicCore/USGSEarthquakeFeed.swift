@@ -50,8 +50,8 @@ public enum USGSEarthquakeService {
         let features: [Feature]
     }
 
-    /// Fetches USGS earthquakes from the past 24 hours (`all_day.geojson`), sorted newest first.
-    public static func fetchLast24Hours(limit: Int = 50) async throws -> [USGSEarthquake] {
+    /// Fetches all USGS earthquakes from the past 24 hours (`all_day.geojson`), sorted newest first.
+    public static func fetchLast24Hours(limit: Int? = nil) async throws -> [USGSEarthquake] {
         guard let url = URL(string: "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/all_day.geojson") else {
             return []
         }
@@ -88,6 +88,10 @@ public enum USGSEarthquakeService {
             )
         }
 
-        return Array(mapped.sorted { $0.time > $1.time }.prefix(limit))
+        let sorted = mapped.sorted { $0.time > $1.time }
+        if let limit {
+            return Array(sorted.prefix(limit))
+        }
+        return sorted
     }
 }

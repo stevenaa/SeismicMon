@@ -25,6 +25,7 @@ public struct WaveformSnapshot: Sendable {
     public let stats: WaveformStats
     public let triggerEvents: [SeismicTriggerEvent]
     public let spectrogram: SpectrogramData
+    public let activeFilterLabel: String
     public let sampleRate: Double
     public let encodingName: String
     public let latencySeconds: Double
@@ -35,6 +36,7 @@ public struct WaveformSnapshot: Sendable {
         stats: .empty,
         triggerEvents: [],
         spectrogram: .empty,
+        activeFilterLabel: "Off",
         sampleRate: 0,
         encodingName: "—",
         latencySeconds: 0,
@@ -49,6 +51,7 @@ public actor SeismicPipelineActor {
     private let buffer = WaveformBuffer(retentionSeconds: 900)
     private var packetCount: Int = 0
     private var sampleRate: Double = 20.0
+    private var channelCode: String = "BHZ"
     private var encodingName: String = "—"
     private var latencySeconds: Double = 0
 
@@ -63,6 +66,7 @@ public actor SeismicPipelineActor {
     private var cachedSpectrogramFFT: Int = 0
     private var cachedSpectrogramAutoScale: Bool = true
     private var cachedSpectrogramSensitivity: Double = 0.0
+    private var cachedSpectrogramFilterLabel: String = ""
 
     public init() {}
 
@@ -84,6 +88,9 @@ public actor SeismicPipelineActor {
         if record.sampleRate > 0 {
             sampleRate = record.sampleRate
         }
+        if !record.streamID.channel.isEmpty {
+            channelCode = record.streamID.channel
+        }
         encodingName = record.encoding.description
         latencySeconds = max(0, Date().timeIntervalSince(record.endTime))
 
@@ -100,6 +107,7 @@ public actor SeismicPipelineActor {
     public func tickPlayout(
         speedMultiplier userSpeed: Double = 1.0,
         windowSeconds: TimeInterval,
+        filterMode: SeismicFilterMode = .auto,
         includeSpectrogram: Bool = false,
         spectrogramFFTSize: Int = 128,
         spectrogramAutoScale: Bool = true,
@@ -163,6 +171,7 @@ public actor SeismicPipelineActor {
         buffer.append(samples: slice, sampleRate: sampleRate)
         return snapshot(
             windowSeconds: windowSeconds,
+            filterMode: filterMode,
             includeSpectrogram: includeSpectrogram,
             spectrogramFFTSize: spectrogramFFTSize,
             spectrogramAutoScale: spectrogramAutoScale,
@@ -173,6 +182,7 @@ public actor SeismicPipelineActor {
 
     public func snapshot(
         windowSeconds: TimeInterval,
+        filterMode: SeismicFilterMode = .auto,
         includeSpectrogram: Bool = false,
         spectrogramFFTSize: Int = 128,
         spectrogramAutoScale: Bool = true,
@@ -180,27 +190,28 @@ public actor SeismicPipelineActor {
         maxDisplayPoints: Int = 2048
     ) -> WaveformSnapshot {
         let raw = buffer.samplesSlice(inWindow: windowSeconds)
-        let stats = buffer.stats(inWindow: windowSeconds)
+        let filterSpec = SeismicFilter.resolveSpec(mode: filterMode, channel: channelCode, sampleRate: sampleRate)
+        let filteredSamples = SeismicFilter.apply(raw, spec: filterSpec, sampleRate: sampleRate)
+        let stats = computeStats(for: filteredSamples, baseStats: buffer.stats(inWindow: windowSeconds))
         let triggers = buffer.triggerEvents
 
         let displaySamples: [WaveformSample]
-        if raw.count > maxDisplayPoints && maxDisplayPoints >= 4 {
+        if filteredSamples.count > maxDisplayPoints && maxDisplayPoints >= 4 {
             // Min/max envelope decimation off the main thread
             let bucketCount = maxDisplayPoints / 2
-            let strideSize = Double(raw.count) / Double(bucketCount)
+            let strideSize = Double(filteredSamples.count) / Double(bucketCount)
             var decimated: [WaveformSample] = []
             decimated.reserveCapacity(bucketCount * 2)
-            let base = raw.startIndex
 
             for b in 0..<bucketCount {
-                let start = base + Int(Double(b) * strideSize)
-                let end = min(raw.endIndex, base + Int(Double(b + 1) * strideSize))
+                let start = Int(Double(b) * strideSize)
+                let end = min(filteredSamples.count, Int(Double(b + 1) * strideSize))
                 guard start < end else { continue }
-                var minS = raw[start]
-                var maxS = raw[start]
+                var minS = filteredSamples[start]
+                var maxS = filteredSamples[start]
                 var i = start + 1
                 while i < end {
-                    let s = raw[i]
+                    let s = filteredSamples[i]
                     if s.value < minS.value { minS = s }
                     if s.value > maxS.value { maxS = s }
                     i += 1
@@ -215,7 +226,7 @@ public actor SeismicPipelineActor {
             }
             displaySamples = decimated
         } else {
-            displaySamples = Array(raw)
+            displaySamples = filteredSamples
         }
 
         let spec: SpectrogramData
@@ -225,11 +236,12 @@ public actor SeismicPipelineActor {
                 cachedSpectrogramWindow != windowSeconds ||
                 cachedSpectrogramFFT != spectrogramFFTSize ||
                 cachedSpectrogramAutoScale != spectrogramAutoScale ||
-                cachedSpectrogramSensitivity != spectrogramSensitivity
+                cachedSpectrogramSensitivity != spectrogramSensitivity ||
+                cachedSpectrogramFilterLabel != filterSpec.label
             )
             if configChanged || (now - lastSpectrogramCompute >= .milliseconds(250)) {
                 spec = computeSpectrogram(
-                    from: raw,
+                    from: filteredSamples[...],
                     windowSeconds: windowSeconds,
                     sampleRate: sampleRate,
                     fftSize: spectrogramFFTSize,
@@ -241,6 +253,7 @@ public actor SeismicPipelineActor {
                 cachedSpectrogramFFT = spectrogramFFTSize
                 cachedSpectrogramAutoScale = spectrogramAutoScale
                 cachedSpectrogramSensitivity = spectrogramSensitivity
+                cachedSpectrogramFilterLabel = filterSpec.label
                 lastSpectrogramCompute = now
             } else {
                 spec = cachedSpectrogram
@@ -254,10 +267,40 @@ public actor SeismicPipelineActor {
             stats: stats,
             triggerEvents: triggers,
             spectrogram: spec,
+            activeFilterLabel: filterSpec.label,
             sampleRate: sampleRate,
             encodingName: encodingName,
             latencySeconds: latencySeconds,
             packetCount: packetCount
+        )
+    }
+
+    private func computeStats(for samples: [WaveformSample], baseStats: WaveformStats) -> WaveformStats {
+        guard !samples.isEmpty else { return .empty }
+        var minV = Double.infinity
+        var maxV = -Double.infinity
+        var sum = 0.0
+        for s in samples {
+            if s.value < minV { minV = s.value }
+            if s.value > maxV { maxV = s.value }
+            sum += s.value
+        }
+        let mean = sum / Double(samples.count)
+        var sqSum = 0.0
+        for s in samples {
+            let d = s.value - mean
+            sqSum += d * d
+        }
+        let rms = sqrt(sqSum / Double(samples.count))
+        return WaveformStats(
+            sampleCount: samples.count,
+            latestValue: samples.last?.value ?? 0,
+            minValue: minV,
+            maxValue: maxV,
+            meanValue: mean,
+            rmsValue: rms,
+            staLtaRatio: baseStats.staLtaRatio,
+            isTriggered: baseStats.isTriggered
         )
     }
 
