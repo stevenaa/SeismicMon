@@ -138,6 +138,9 @@ public final class SeismicMonitorViewModel {
     public var showStationList: Bool = false { didSet { saveState() } }
     public var isLoadingStations: Bool = false
     public var showStationMap: Bool = true { didSet { saveState() } }
+    public var showFaultLines: Bool = true { didSet { saveState() } }
+    public var showPlateBoundaries: Bool = true { didSet { saveState() } }
+    public var useSatelliteMap: Bool = false { didSet { saveState() } }
     public var mapHeight: CGFloat = 240 { didSet { saveState() } }
 
     // Display configuration
@@ -171,6 +174,8 @@ public final class SeismicMonitorViewModel {
     private var playoutTask: Task<Void, Never>?
 
     public private(set) var gpuDeviceName: String = "Metal GPU"
+    public private(set) var cpuUsagePercent: Double = 0
+    public private(set) var memoryUsageMB: Double = 0
     private var isRestoringState = false
 
     private enum StateKeys {
@@ -187,6 +192,9 @@ public final class SeismicMonitorViewModel {
         static let stationSortAscending = "seismicmon.stationSortAscending"
         static let showStationList = "seismicmon.showStationList"
         static let showStationMap = "seismicmon.showStationMap"
+        static let showFaultLines = "seismicmon.showFaultLines"
+        static let showPlateBoundaries = "seismicmon.showPlateBoundaries"
+        static let useSatelliteMap = "seismicmon.useSatelliteMap"
         static let mapHeight = "seismicmon.mapHeight"
         static let appTheme = "seismicmon.appTheme"
         static let timeWindow = "seismicmon.timeWindow"
@@ -207,6 +215,7 @@ public final class SeismicMonitorViewModel {
                 self?.gpuDeviceName = name
             }
         }
+        startResourceMonitor()
         if UserDefaults.standard.bool(forKey: StateKeys.wasStreaming) {
             Task { @MainActor [weak self] in
                 self?.connect()
@@ -230,6 +239,9 @@ public final class SeismicMonitorViewModel {
         defaults.set(stationSortAscending, forKey: StateKeys.stationSortAscending)
         defaults.set(showStationList, forKey: StateKeys.showStationList)
         defaults.set(showStationMap, forKey: StateKeys.showStationMap)
+        defaults.set(showFaultLines, forKey: StateKeys.showFaultLines)
+        defaults.set(showPlateBoundaries, forKey: StateKeys.showPlateBoundaries)
+        defaults.set(useSatelliteMap, forKey: StateKeys.useSatelliteMap)
         defaults.set(Double(mapHeight), forKey: StateKeys.mapHeight)
         defaults.set(appTheme.rawValue, forKey: StateKeys.appTheme)
         defaults.set(timeWindow.rawValue, forKey: StateKeys.timeWindow)
@@ -272,6 +284,15 @@ public final class SeismicMonitorViewModel {
         }
         if defaults.object(forKey: StateKeys.showStationMap) != nil {
             showStationMap = defaults.bool(forKey: StateKeys.showStationMap)
+        }
+        if defaults.object(forKey: StateKeys.showFaultLines) != nil {
+            showFaultLines = defaults.bool(forKey: StateKeys.showFaultLines)
+        }
+        if defaults.object(forKey: StateKeys.showPlateBoundaries) != nil {
+            showPlateBoundaries = defaults.bool(forKey: StateKeys.showPlateBoundaries)
+        }
+        if defaults.object(forKey: StateKeys.useSatelliteMap) != nil {
+            useSatelliteMap = defaults.bool(forKey: StateKeys.useSatelliteMap)
         }
         let savedMapH = defaults.double(forKey: StateKeys.mapHeight)
         if savedMapH >= 100 {
@@ -387,6 +408,20 @@ public final class SeismicMonitorViewModel {
 
     private func applyAppAppearance() {
         NSApp?.appearance = appTheme.nsAppearance
+    }
+
+    private func startResourceMonitor() {
+        Task.detached(priority: .utility) { [weak self] in
+            let sampler = ProcessMetricsSampler()
+            while !Task.isCancelled {
+                let usage = sampler.sample()
+                await MainActor.run {
+                    self?.cpuUsagePercent = usage.cpuPercent
+                    self?.memoryUsageMB = usage.memoryMB
+                }
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+        }
     }
 
     public func toggleConnection() {

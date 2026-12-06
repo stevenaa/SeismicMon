@@ -96,6 +96,14 @@ public actor SeismicPipelineActor {
                 } else if bufferedSeconds > 25.0 {
                     effectiveSpeed = 1.1
                 }
+            } else if userSpeed > 1.0 {
+                // Smoothly taper down to 1.0x near the end of the buffer so playback never runs dry and stop-starts.
+                if bufferedSeconds <= 1.0 {
+                    effectiveSpeed = 1.0
+                } else if bufferedSeconds < 3.0 {
+                    let t = (bufferedSeconds - 1.0) / 2.0
+                    effectiveSpeed = 1.0 + t * (userSpeed - 1.0)
+                }
             }
 
             fractionalSampleAccumulator += sampleRate * elapsed * effectiveSpeed

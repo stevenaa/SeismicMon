@@ -50,6 +50,8 @@ struct ContentView: View {
 
                     telemetryRow("Status", value: vm.connectionState.label)
                     telemetryRow("Renderer", value: "Metal (\(vm.gpuDeviceName))")
+                    telemetryRow("CPU", value: String(format: "%.1f%%", vm.cpuUsagePercent))
+                    telemetryRow("Memory", value: String(format: "%.1f MB", vm.memoryUsageMB))
                     telemetryRow("Sample Rate", value: vm.sampleRate > 0 ? String(format: "%.1f Hz", vm.sampleRate) : "—")
                     telemetryRow("Encoding", value: vm.encodingName)
                     telemetryRow("Packets", value: "\(vm.packetCount)")

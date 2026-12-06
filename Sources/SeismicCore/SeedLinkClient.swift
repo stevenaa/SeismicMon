@@ -113,16 +113,20 @@ public final class SeedLinkClient: @unchecked Sendable {
         self.connection = conn
 
         continuation.yield(.statusMessage("Connecting to \(host):\(port)..."))
-        try await waitForReady(conn)
+        try await waitForReady(conn, timeoutSeconds: 10, onStatus: { msg in
+            continuation.yield(.statusMessage(msg))
+        })
 
         // 1. HELLO
         continuation.yield(.statusMessage("> HELLO"))
         try await sendCommand(conn, "HELLO")
-        let bannerLine1 = try await readLine(conn)
-        let bannerLine2 = try await readLine(conn)
-        let banner = "\(bannerLine1) | \(bannerLine2)"
+        let bannerLine1 = try await readLine(conn, timeoutSeconds: 8)
+        let bannerLine2 = (try? await readLine(conn, timeoutSeconds: 2)) ?? ""
+        let banner = bannerLine2.isEmpty ? bannerLine1 : "\(bannerLine1) | \(bannerLine2)"
         continuation.yield(.statusMessage("< \(bannerLine1)"))
-        continuation.yield(.statusMessage("< \(bannerLine2)"))
+        if !bannerLine2.isEmpty {
+            continuation.yield(.statusMessage("< \(bannerLine2)"))
+        }
         continuation.yield(.connected(serverBanner: banner))
 
         // 2. STATION <STA> <NET>
@@ -222,30 +226,49 @@ public final class SeedLinkClient: @unchecked Sendable {
         }
     }
 
-    private func waitForReady(_ conn: NWConnection) async throws {
+    private func waitForReady(
+        _ conn: NWConnection,
+        timeoutSeconds: TimeInterval,
+        onStatus: @escaping @Sendable (String) -> Void
+    ) async throws {
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
             let resumed = OSAllocatedUnfairLock(initialState: false)
+
+            let timeoutTask = Task {
+                try? await Task.sleep(nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
+                let didTimeout = resumed.withLock { already in
+                    if already { return false }
+                    already = true
+                    return true
+                }
+                if didTimeout {
+                    conn.cancel()
+                    cont.resume(throwing: SeedLinkError.connectionFailed("Connection timed out after \(Int(timeoutSeconds))s"))
+                }
+            }
+
             conn.stateUpdateHandler = { state in
-                let shouldResume: Bool = {
-                    switch state {
-                    case .ready, .failed, .cancelled:
-                        return resumed.withLock { alreadyResumed in
-                            if alreadyResumed { return false }
-                            alreadyResumed = true
-                            return true
-                        }
-                    default:
-                        return false
-                    }
-                }()
-                guard shouldResume else { return }
                 switch state {
-                case .ready:
-                    cont.resume()
-                case .failed(let err):
-                    cont.resume(throwing: SeedLinkError.connectionFailed(err.localizedDescription))
-                case .cancelled:
-                    cont.resume(throwing: CancellationError())
+                case .waiting(let err):
+                    onStatus("Waiting on network: \(err.localizedDescription)")
+                case .ready, .failed, .cancelled:
+                    let shouldResume = resumed.withLock { alreadyResumed in
+                        if alreadyResumed { return false }
+                        alreadyResumed = true
+                        return true
+                    }
+                    guard shouldResume else { return }
+                    timeoutTask.cancel()
+                    switch state {
+                    case .ready:
+                        cont.resume()
+                    case .failed(let err):
+                        cont.resume(throwing: SeedLinkError.connectionFailed(err.localizedDescription))
+                    case .cancelled:
+                        cont.resume(throwing: CancellationError())
+                    default:
+                        break
+                    }
                 default:
                     break
                 }
@@ -267,7 +290,8 @@ public final class SeedLinkClient: @unchecked Sendable {
         }
     }
 
-    private func readLine(_ conn: NWConnection) async throws -> String {
+    private func readLine(_ conn: NWConnection, timeoutSeconds: TimeInterval = 10) async throws -> String {
+        let deadline = Date().addingTimeInterval(timeoutSeconds)
         while true {
             if let newlineRange = receiveBuffer.range(of: Data([0x0A])) {
                 let lineData = receiveBuffer.subdata(in: receiveBuffer.startIndex..<newlineRange.lowerBound)
@@ -275,14 +299,18 @@ public final class SeedLinkClient: @unchecked Sendable {
                 let line = String(data: lineData, encoding: .utf8) ?? ""
                 return line.trimmingCharacters(in: CharacterSet(charactersIn: "\r\n"))
             }
-            let chunk = try await receiveChunk(conn)
+            let remaining = deadline.timeIntervalSinceNow
+            if remaining <= 0 {
+                throw SeedLinkError.connectionFailed("Timed out waiting for SeedLink server response.")
+            }
+            let chunk = try await receiveChunk(conn, timeoutSeconds: remaining)
             receiveBuffer.append(chunk)
         }
     }
 
     private func readExact(_ conn: NWConnection, count: Int) async throws -> Data {
         while receiveBuffer.count < count {
-            let chunk = try await receiveChunk(conn)
+            let chunk = try await receiveChunk(conn, timeoutSeconds: nil)
             receiveBuffer.append(chunk)
         }
         let result = receiveBuffer.subdata(in: receiveBuffer.startIndex..<(receiveBuffer.startIndex + count))
@@ -290,9 +318,35 @@ public final class SeedLinkClient: @unchecked Sendable {
         return result
     }
 
-    private func receiveChunk(_ conn: NWConnection) async throws -> Data {
+    private func receiveChunk(_ conn: NWConnection, timeoutSeconds: TimeInterval?) async throws -> Data {
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Data, Error>) in
+            let resumed = OSAllocatedUnfairLock(initialState: false)
+            let timeoutTask: Task<Void, Never>?
+            if let timeoutSeconds {
+                timeoutTask = Task {
+                    try? await Task.sleep(nanoseconds: UInt64(max(0.1, timeoutSeconds) * 1_000_000_000))
+                    let shouldFail = resumed.withLock { already in
+                        if already { return false }
+                        already = true
+                        return true
+                    }
+                    if shouldFail {
+                        cont.resume(throwing: SeedLinkError.connectionFailed("Read timed out."))
+                    }
+                }
+            } else {
+                timeoutTask = nil
+            }
+
             conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, isComplete, error in
+                let shouldResume = resumed.withLock { already in
+                    if already { return false }
+                    already = true
+                    return true
+                }
+                guard shouldResume else { return }
+                timeoutTask?.cancel()
+
                 if let error {
                     cont.resume(throwing: SeedLinkError.connectionFailed(error.localizedDescription))
                 } else if let data, !data.isEmpty {

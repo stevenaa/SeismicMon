@@ -16,11 +16,18 @@ final class StationAnnotation: NSObject, MKAnnotation {
     }
 }
 
+final class FaultPolyline: MKPolyline {
+    var faultName: String = ""
+    var isPlateBoundary: Bool = false
+}
+
 private struct NativeStationMKMapView: NSViewRepresentable {
     let stations: [SeismicStation]
     let stationsVersion: Int
     let selectedID: String?
     let useSatellite: Bool
+    let showFaultLines: Bool
+    let showPlateBoundaries: Bool
     @Binding var zoomCommand: MapZoomCommand?
     let onSelect: (SeismicStation) -> Void
 
@@ -51,6 +58,25 @@ private struct NativeStationMKMapView: NSViewRepresentable {
         let targetMapType: MKMapType = useSatellite ? .hybridFlyover : .mutedStandard
         if nsView.mapType != targetMapType {
             nsView.mapType = targetMapType
+        }
+
+        if coord.lastShowFaultLines != showFaultLines || coord.lastShowPlateBoundaries != showPlateBoundaries {
+            coord.lastShowFaultLines = showFaultLines
+            coord.lastShowPlateBoundaries = showPlateBoundaries
+            nsView.removeOverlays(nsView.overlays)
+            let overlays: [FaultPolyline] = FaultLineCatalog.majorFaults.compactMap { fault in
+                if fault.isPlateBoundary && !showPlateBoundaries { return nil }
+                if !fault.isPlateBoundary && !showFaultLines { return nil }
+                var coords = fault.coordinates.map { CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude) }
+                guard coords.count >= 2 else { return nil }
+                let poly = FaultPolyline(coordinates: &coords, count: coords.count)
+                poly.faultName = fault.name
+                poly.isPlateBoundary = fault.isPlateBoundary
+                return poly
+            }
+            if !overlays.isEmpty {
+                nsView.addOverlays(overlays)
+            }
         }
 
         // Fast O(1) skip when neither stations nor selection nor zoom changed
@@ -105,6 +131,8 @@ private struct NativeStationMKMapView: NSViewRepresentable {
         var onSelect: (SeismicStation) -> Void
         var selectedID: String?
         var lastStationsVersion: Int = -1
+        var lastShowFaultLines: Bool?
+        var lastShowPlateBoundaries: Bool?
         var annotationsByID: [String: StationAnnotation] = [:]
 
         init(onSelect: @escaping (SeismicStation) -> Void) {
@@ -129,6 +157,22 @@ private struct NativeStationMKMapView: NSViewRepresentable {
             guard let stAnn = view.annotation as? StationAnnotation else { return }
             onSelect(stAnn.station)
         }
+
+        func mapView(_ mapView: MKMapView, rendererFor overlay: any MKOverlay) -> MKOverlayRenderer {
+            guard let faultPoly = overlay as? FaultPolyline else {
+                return MKOverlayRenderer(overlay: overlay)
+            }
+            let renderer = MKPolylineRenderer(polyline: faultPoly)
+            if faultPoly.isPlateBoundary {
+                renderer.strokeColor = NSColor.systemOrange.withAlphaComponent(0.70)
+                renderer.lineWidth = 1.6
+                renderer.lineDashPattern = [6, 4]
+            } else {
+                renderer.strokeColor = NSColor.systemRed.withAlphaComponent(0.82)
+                renderer.lineWidth = 2.0
+            }
+            return renderer
+        }
     }
 }
 
@@ -141,7 +185,6 @@ enum MapZoomCommand: Equatable {
 @Observable
 private final class MapZoomState {
     var pendingCommand: MapZoomCommand?
-    var useSatellite: Bool = false
 }
 
 struct StationMapView: View {
@@ -163,7 +206,9 @@ struct StationMapView: View {
                     stations: displayed,
                     stationsVersion: vm.displayedStationsVersion,
                     selectedID: vm.selectedStationID,
-                    useSatellite: zoomState.useSatellite,
+                    useSatellite: vm.useSatelliteMap,
+                    showFaultLines: vm.showFaultLines,
+                    showPlateBoundaries: vm.showPlateBoundaries,
                     zoomCommand: $zState.pendingCommand,
                     onSelect: { st in
                         vm.selectStation(st)
@@ -246,14 +291,36 @@ struct StationMapView: View {
                             .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 7))
 
                         Button {
-                            zoomState.useSatellite.toggle()
+                            vm.showFaultLines.toggle()
                         } label: {
-                            Image(systemName: zoomState.useSatellite ? "globe.americas.fill" : "map")
+                            Label("Faults", systemImage: "line.diagonal")
+                                .font(.caption)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(vm.showFaultLines ? .red : .secondary)
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 7))
+                        .help("Show or hide regional fault lines")
+
+                        Button {
+                            vm.showPlateBoundaries.toggle()
+                        } label: {
+                            Label("Plates", systemImage: "square.split.2x2")
+                                .font(.caption)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(vm.showPlateBoundaries ? .orange : .secondary)
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 7))
+                        .help("Show or hide tectonic plate boundaries")
+
+                        Button {
+                            vm.useSatelliteMap.toggle()
+                        } label: {
+                            Image(systemName: vm.useSatelliteMap ? "globe.americas.fill" : "map")
                                 .font(.caption)
                         }
                         .buttonStyle(.bordered)
                         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 7))
-                        .help(zoomState.useSatellite ? "Switch to Fast Vector Map" : "Switch to Satellite Map")
+                        .help(vm.useSatelliteMap ? "Switch to Fast Vector Map" : "Switch to Satellite Map")
 
                         Spacer()
 
