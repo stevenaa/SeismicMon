@@ -35,6 +35,7 @@ struct MetalSeismogramView: NSViewRepresentable {
         mtkView.isPaused = true
         mtkView.enableSetNeedsDisplay = true
         mtkView.framebufferOnly = true
+        mtkView.presentsWithTransaction = false
         mtkView.layer?.isOpaque = true
         mtkView.delegate = context.coordinator
         context.coordinator.attach(view: mtkView)
@@ -177,9 +178,11 @@ struct MetalSeismogramView: NSViewRepresentable {
             let plotH = plotBottom - plotTop
             let plotMidY = (plotTop + plotBottom) * 0.5
 
-            // Build grid + trigger lines (line primitives)
-            var gVerts: [MetalVertex] = []
-            gVerts.reserveCapacity(64)
+            // Build grid + trigger lines (line primitives) reusing capacity
+            gridVertices.removeAll(keepingCapacity: true)
+            if gridVertices.capacity < 64 {
+                gridVertices.reserveCapacity(64)
+            }
 
             let ySteps = 4
             for i in 0...ySteps {
@@ -189,8 +192,8 @@ struct MetalSeismogramView: NSViewRepresentable {
                 let col = isCenter
                     ? SIMD4<Float>(1, 1, 1, 0.20)
                     : SIMD4<Float>(1, 1, 1, 0.07)
-                gVerts.append(MetalVertex(position: toNDC(xPx: plotLeft, yPx: y), color: col))
-                gVerts.append(MetalVertex(position: toNDC(xPx: plotRight, yPx: y), color: col))
+                gridVertices.append(MetalVertex(position: toNDC(xPx: plotLeft, yPx: y), color: col))
+                gridVertices.append(MetalVertex(position: toNDC(xPx: plotRight, yPx: y), color: col))
             }
 
             let xSteps = 6
@@ -198,27 +201,26 @@ struct MetalSeismogramView: NSViewRepresentable {
             for i in 0...xSteps {
                 let frac = Float(i) / Float(xSteps)
                 let x = plotLeft + frac * plotW
-                gVerts.append(MetalVertex(position: toNDC(xPx: x, yPx: plotTop), color: vCol))
-                gVerts.append(MetalVertex(position: toNDC(xPx: x, yPx: plotBottom), color: vCol))
+                gridVertices.append(MetalVertex(position: toNDC(xPx: x, yPx: plotTop), color: vCol))
+                gridVertices.append(MetalVertex(position: toNDC(xPx: x, yPx: plotBottom), color: vCol))
             }
 
             let endTime = samples.last?.time ?? Date()
             let startTime = endTime.addingTimeInterval(-timeWindow)
+            let startRef = startTime.timeIntervalSinceReferenceDate
+            let invTimeWindow = 1.0 / max(0.001, timeWindow)
 
             let trigCol = SIMD4<Float>(1.0, 0.55, 0.15, 0.80)
             for ev in triggerEvents where ev.startTime >= startTime && ev.startTime <= endTime {
-                let xFrac = Float(ev.startTime.timeIntervalSince(startTime) / timeWindow)
+                let xFrac = Float((ev.startTime.timeIntervalSinceReferenceDate - startRef) * invTimeWindow)
                 let x = plotLeft + xFrac * plotW
-                gVerts.append(MetalVertex(position: toNDC(xPx: x, yPx: plotTop), color: trigCol))
-                gVerts.append(MetalVertex(position: toNDC(xPx: x, yPx: plotBottom), color: trigCol))
+                gridVertices.append(MetalVertex(position: toNDC(xPx: x, yPx: plotTop), color: trigCol))
+                gridVertices.append(MetalVertex(position: toNDC(xPx: x, yPx: plotBottom), color: trigCol))
             }
-            self.gridVertices = gVerts
 
-            // Build waveform trace (lineStrip)
-            guard samples.count >= 2 else {
-                self.traceVertices = []
-                return
-            }
+            // Build waveform trace (lineStrip) reusing capacity
+            traceVertices.removeAll(keepingCapacity: true)
+            guard samples.count >= 2 else { return }
 
             let center = demean ? stats.meanValue : 0.0
             let halfRange: Double
@@ -233,20 +235,25 @@ struct MetalSeismogramView: NSViewRepresentable {
                 ? SIMD4<Float>(1.0, 0.55, 0.15, 1.0)
                 : SIMD4<Float>(0.22, 0.78, 0.96, 1.0)
 
-            var tVerts: [MetalVertex] = []
-            tVerts.reserveCapacity(samples.count)
+            if traceVertices.capacity < samples.count {
+                traceVertices.reserveCapacity(samples.count)
+            }
+            let halfPlotH = plotH * 0.5
+            let invHalfRange = 1.0 / halfRange
+            let invW2: Float = 2.0 / w
+            let invH2: Float = 2.0 / h
 
             for s in samples {
-                let xFrac = Float(s.time.timeIntervalSince(startTime) / timeWindow)
+                let xFrac = Float((s.time.timeIntervalSinceReferenceDate - startRef) * invTimeWindow)
                 if xFrac < 0 || xFrac > 1 { continue }
-                let x = plotLeft + xFrac * plotW
-                let normY = Float((s.value - center) / halfRange)
-                let rawY = plotMidY - normY * (plotH * 0.5)
-                let clampedY = min(max(rawY, plotTop), plotBottom)
-                tVerts.append(MetalVertex(position: toNDC(xPx: x, yPx: clampedY), color: traceColor))
+                let xPx = plotLeft + xFrac * plotW
+                let normY = Float((s.value - center) * invHalfRange)
+                let yPx = min(max(plotMidY - normY * halfPlotH, plotTop), plotBottom)
+                traceVertices.append(MetalVertex(
+                    position: SIMD2<Float>(xPx * invW2 - 1.0, 1.0 - yPx * invH2),
+                    color: traceColor
+                ))
             }
-
-            self.traceVertices = tVerts
         }
 
         func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}

@@ -543,7 +543,7 @@ struct StationMapView: View {
                     stationsVersion: vm.displayedStationsVersion,
                     showStations: vm.showStationsOnMap,
                     selectedID: vm.selectedStationID,
-                    earthquakes: vm.recentEarthquakes,
+                    earthquakes: vm.filteredEarthquakes,
                     earthquakesVersion: vm.earthquakesVersion,
                     showEarthquakes: vm.showEarthquakes,
                     selectedEarthquake: vm.selectedEarthquake,

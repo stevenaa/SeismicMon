@@ -53,6 +53,25 @@ public enum AppThemeOption: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+public enum EarthquakeMinMagnitudeOption: Double, CaseIterable, Identifiable, Sendable {
+    case all = -10.0
+    case m2_0 = 2.0
+    case m3_0 = 3.0
+    case m4_0 = 4.0
+    case m5_0 = 5.0
+
+    public var id: Double { rawValue }
+    public var label: String {
+        switch self {
+        case .all: return "All"
+        case .m2_0: return "M2+"
+        case .m3_0: return "M3+"
+        case .m4_0: return "M4+"
+        case .m5_0: return "M5+"
+        }
+    }
+}
+
 public enum MapStyleOption: String, CaseIterable, Identifiable, Sendable {
     case mutedStandard = "Muted"
     case standard = "Standard"
@@ -215,6 +234,17 @@ public final class SeismicMonitorViewModel {
     public private(set) var cpuUsagePercent: Double = 0
     public private(set) var memoryUsageMB: Double = 0
     public private(set) var recentEarthquakes: [USGSEarthquake] = []
+    public var earthquakeMinMagnitude: EarthquakeMinMagnitudeOption = .all {
+        didSet {
+            saveState()
+            earthquakesVersion &+= 1
+        }
+    }
+    public var filteredEarthquakes: [USGSEarthquake] {
+        guard earthquakeMinMagnitude != .all else { return recentEarthquakes }
+        let minMag = earthquakeMinMagnitude.rawValue
+        return recentEarthquakes.filter { $0.magnitude >= minMag }
+    }
     public private(set) var earthquakesVersion: Int = 0
     public var selectedEarthquake: USGSEarthquake?
     public private(set) var isLoadingEarthquakes: Bool = false
@@ -245,6 +275,7 @@ public final class SeismicMonitorViewModel {
         static let showFaultLines = "seismicmon.showFaultLines"
         static let showPlateBoundaries = "seismicmon.showPlateBoundaries"
         static let showEarthquakes = "seismicmon.showEarthquakes"
+        static let earthquakeMinMagnitude = "seismicmon.earthquakeMinMagnitude"
         static let useSatelliteMap = "seismicmon.useSatelliteMap"
         static let mapStyle = "seismicmon.mapStyle"
         static let mapHeight = "seismicmon.mapHeight"
@@ -327,6 +358,7 @@ public final class SeismicMonitorViewModel {
         defaults.set(showFaultLines, forKey: StateKeys.showFaultLines)
         defaults.set(showPlateBoundaries, forKey: StateKeys.showPlateBoundaries)
         defaults.set(showEarthquakes, forKey: StateKeys.showEarthquakes)
+        defaults.set(earthquakeMinMagnitude.rawValue, forKey: StateKeys.earthquakeMinMagnitude)
         defaults.set(mapStyle.rawValue, forKey: StateKeys.mapStyle)
         defaults.set(Double(mapHeight), forKey: StateKeys.mapHeight)
         defaults.set(appTheme.rawValue, forKey: StateKeys.appTheme)
@@ -401,6 +433,12 @@ public final class SeismicMonitorViewModel {
         }
         if defaults.object(forKey: StateKeys.showEarthquakes) != nil {
             showEarthquakes = defaults.bool(forKey: StateKeys.showEarthquakes)
+        }
+        if defaults.object(forKey: StateKeys.earthquakeMinMagnitude) != nil {
+            let savedMag = defaults.double(forKey: StateKeys.earthquakeMinMagnitude)
+            if let magOpt = EarthquakeMinMagnitudeOption(rawValue: savedMag) {
+                earthquakeMinMagnitude = magOpt
+            }
         }
         if let rawStyle = defaults.string(forKey: StateKeys.mapStyle) {
             if let styleOpt = MapStyleOption(rawValue: rawStyle) {

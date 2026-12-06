@@ -107,7 +107,7 @@ struct ContentView: View {
             // USGS Latest Earthquakes (Last 24 Hours) — independently scrollable
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    Text("USGS EARTHQUAKES (24H · \(vm.recentEarthquakes.count))")
+                    Text("USGS EARTHQUAKES (24H · \(vm.filteredEarthquakes.count))")
                         .font(.caption.bold())
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -131,6 +131,15 @@ struct ContentView: View {
                     .help("Refresh USGS 24-hour earthquake feed")
                 }
 
+                Picker("Min Magnitude", selection: $vm.earthquakeMinMagnitude) {
+                    ForEach(EarthquakeMinMagnitudeOption.allCases) { opt in
+                        Text(opt.label).tag(opt)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .controlSize(.mini)
+
                 if let err = vm.earthquakeFeedError, vm.recentEarthquakes.isEmpty {
                     Text("Feed unavailable: \(err)")
                         .font(.caption)
@@ -141,10 +150,15 @@ struct ContentView: View {
                         .font(.caption)
                         .foregroundStyle(.tertiary)
                     Spacer()
+                } else if vm.filteredEarthquakes.isEmpty {
+                    Text("No earthquakes ≥ \(vm.earthquakeMinMagnitude.label) in last 24h.")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                    Spacer()
                 } else {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 4) {
-                            ForEach(vm.recentEarthquakes) { quake in
+                            ForEach(vm.filteredEarthquakes) { quake in
                                 let isSelected = (vm.selectedEarthquake?.id == quake.id)
                                 Button {
                                     vm.focusEarthquake(quake)
