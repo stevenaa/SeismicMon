@@ -7,10 +7,10 @@ A native macOS SwiftUI + Metal application for monitoring real-time online seism
 - **Pure-Swift SeedLink & miniSEED 2.4 Engine (`SeismicCore`)**
   - WebSocket-first SeedLink (`wss://<host>/seedlink`, `SeedLink3.1`) with automatic fallback to native `Network.framework` (`NWConnection`) TCP (`host:port`, TLS on port `18500`), 120s `TIME` backfill, 520-byte packet framing (`SL` data records and `SLINFO` miniSEED XML), and automatic FDSNWS channel discovery fallback.
   - Full miniSEED 2.4 parser supporting **Steim-1**, **Steim-2**, Int16, Int32, Float32, and Float64 encodings, plus Blockette 1000/1001.
-- **Metal GPU Waveform Renderer & Real-Time Spectrogram**
+- **Metal GPU Waveform Renderer & Dual-Station Tracking**
   - Hardware-accelerated `MTKView` (`Metal` / `MetalKit`) waveform rendering with runtime-compiled MSL shaders, reusable `MTLBuffer` and persistent vertex storage, gridlines, UTC timestamps, STA/LTA trigger markers, and hover sample inspection.
   - Background `SeismicPipelineActor` handles sample buffering, station-aware 2nd-order Butterworth IIR filtering (**Auto** by channel type `HHZ`/`BHZ`/`LHZ`, manual presets, or **Off**) with a 10s off-screen warm-up margin, time-anchored min/max decimation for glitch-free left-edge scrolling, RMS/peak-to-peak stats, and steady `1×` real-time drum-recorder playout pacing.
-  - GPU-rendered `MTKView` (`r8Unorm` texture + Metal fragment colormap shader) time-aligned `Accelerate` (`vDSP`) `0–50 Hz` STFT spectrogram with configurable FFT window size (`64`, `128`, `256`, `512`, `1024 pt`), **Auto** percentile contrast scaling, **Sensitivity** slider (`-25` to `+25 dB`), and resizable panel height.
+  - **Second Station Tracking (`2nd` toggle)** streams and displays two stations simultaneously with independent `SeismicPipelineActor` pipelines, stacked Metal waveform canvases, `1st`/`2nd` map assignment, green secondary map highlighting, and Settings configuration.
 - **Automatic STA/LTA & USGS 24-Hour Earthquakes**
   - Recursive STA (~1s) / LTA (~30s) trigger detection (`3.5×` trigger, `1.8×` detrigger) with live trigger log and visual trace highlighting.
   - Full **USGS Earthquakes (24H)** feed (`all_day.geojson`, uncached, 60-second auto-refresh) persisted in SQLite with automatic >24-hour eviction, magnitude filtering (**All**, **M2+**, **M3+**, **M4+**, **M5+**) synced across the sidebar and map, automatic **M > 5.0** major earthquake alert banner with sound and **Focus on Map** action, independently scrollable in the sidebar, and rendered as a toggleable **Quakes** map overlay using seismic wave markers (`M`-scaled & color-coded) with a magnitude legend and clickable in-map earthquake info card (depth, coordinates, timestamp, USGS link); clicking an event in the sidebar centers the map on its epicenter.
@@ -52,7 +52,7 @@ swift run SeismicVerify
 
 - `Package.swift` — Swift Package Manager manifest (`SeismicCore`, `SeismicMon`, `SeismicVerify`, `SeismicCoreTests`)
 - `Sources/SeismicCore/` — miniSEED parser, SeedLink v3 client (`INFO STREAMS` + data streaming), SQLite station & earthquake database (`StationDatabase`), station-aware Butterworth filter (`SeismicFilter`), fault/plate catalogs, USGS 24h earthquake feed, waveform buffer, STA/LTA detector, playout/FFT actor, Mach process metrics
-- `Sources/SeismicMon/` — SwiftUI views, Metal GPU waveform & spectrogram renderers, MapKit station map, Station Database, Station Identification Guide, Settings & Connection Inspector windows
+- `Sources/SeismicMon/` — SwiftUI views, Metal GPU waveform renderer, MapKit station map, Station Database, Station Identification Guide, Settings & Connection Inspector windows
 - `Sources/SeismicVerify/` — CLI verification runner for Steim-1/Steim-2, STA/LTA, SQLite station persistence, and station presets
 - `scripts/generate_icon.swift` — CoreGraphics `.icns` app icon generator
 - `build-app.sh` — Release build & `.app` bundler

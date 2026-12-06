@@ -51,6 +51,31 @@ struct SettingsView: View {
                 .pickerStyle(.segmented)
             }
 
+            Section("2nd Station Tracking") {
+                Toggle("Enable 2nd Station", isOn: $vm.secondStationEnabled)
+
+                if vm.secondStationEnabled {
+                    HStack(spacing: 8) {
+                        TextField("Host", text: $vm.secondHost)
+                            .textFieldStyle(.roundedBorder)
+                        TextField("Port", text: $vm.secondPortString)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 80)
+                    }
+
+                    HStack(spacing: 10) {
+                        labeledField("Network", text: $vm.secondNetwork)
+                        labeledField("Station", text: $vm.secondStation)
+                        labeledField("Location", text: $vm.secondLocation)
+                        labeledField("Channel", text: $vm.secondChannel)
+                    }
+
+                    Text("2nd selector: \(vm.secondActiveStreamTitle)")
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+            }
+
             HStack {
                 Spacer()
                 Button("Apply") {

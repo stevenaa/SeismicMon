@@ -254,8 +254,9 @@ struct ContentView: View {
                 Toggle("Map", isOn: $vm.showStationMap)
                     .toggleStyle(.checkbox)
 
-                Toggle("Spectrogram", isOn: $vm.showSpectrogram)
+                Toggle("2nd", isOn: $vm.secondStationEnabled)
                     .toggleStyle(.checkbox)
+                    .help("Track and display a second seismic station simultaneously")
             }
 
             if let alertQuake = vm.activeEarthquakeAlert {
@@ -360,56 +361,12 @@ struct ContentView: View {
                                 }
                         )
 
-                        SeismogramCanvasView(
-                            samples: vm.visibleSamples,
-                            stats: vm.stats,
-                            triggerEvents: vm.triggerEvents,
-                            timeWindow: vm.timeWindow.rawValue,
-                            demean: vm.demean,
-                            autoScale: vm.autoScale,
-                            manualHalfRange: vm.manualHalfRange
-                        )
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                        if vm.showSpectrogram {
-                            spectrogramDragHandle(maxHeight: max(100, geo.size.height - clampedMapH - 120))
-                            SpectrogramView(
-                                spectrogram: vm.spectrogram,
-                                timeWindow: vm.timeWindow.rawValue,
-                                fftSize: $vm.spectrogramFFTSize,
-                                autoScale: $vm.spectrogramAutoScale,
-                                sensitivity: $vm.spectrogramSensitivity
-                            )
-                            .frame(height: min(max(80, vm.spectrogramHeight), max(100, geo.size.height - clampedMapH - 120)))
-                        }
+                        waveformStack()
                     }
                 }
             } else {
-                GeometryReader { geo in
-                    VStack(spacing: 0) {
-                        SeismogramCanvasView(
-                            samples: vm.visibleSamples,
-                            stats: vm.stats,
-                            triggerEvents: vm.triggerEvents,
-                            timeWindow: vm.timeWindow.rawValue,
-                            demean: vm.demean,
-                            autoScale: vm.autoScale,
-                            manualHalfRange: vm.manualHalfRange
-                        )
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                        if vm.showSpectrogram {
-                            spectrogramDragHandle(maxHeight: max(100, geo.size.height - 140))
-                            SpectrogramView(
-                                spectrogram: vm.spectrogram,
-                                timeWindow: vm.timeWindow.rawValue,
-                                fftSize: $vm.spectrogramFFTSize,
-                                autoScale: $vm.spectrogramAutoScale,
-                                sensitivity: $vm.spectrogramSensitivity
-                            )
-                            .frame(height: min(max(80, vm.spectrogramHeight), max(100, geo.size.height - 140)))
-                        }
-                    }
+                GeometryReader { _ in
+                    waveformStack()
                 }
             }
 
@@ -434,33 +391,59 @@ struct ContentView: View {
     }
 
     @ViewBuilder
-    private func spectrogramDragHandle(maxHeight: CGFloat) -> some View {
-        ZStack {
-            Color.clear
-                .frame(height: 10)
-            Capsule()
-                .fill(Color.secondary.opacity(0.45))
-                .frame(width: 44, height: 4)
-        }
-        .contentShape(Rectangle())
-        .onHover { hovering in
-            if hovering {
-                NSCursor.resizeUpDown.push()
-            } else {
-                NSCursor.pop()
+    private func waveformStack() -> some View {
+        VStack(spacing: 0) {
+            SeismogramCanvasView(
+                samples: vm.visibleSamples,
+                stats: vm.stats,
+                triggerEvents: vm.triggerEvents,
+                timeWindow: vm.timeWindow.rawValue,
+                demean: vm.demean,
+                autoScale: vm.autoScale,
+                manualHalfRange: vm.manualHalfRange
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            if vm.secondStationEnabled {
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(statusColor(for: vm.secondConnectionState))
+                        .frame(width: 7, height: 7)
+                    Text("2ND: \(vm.secondActiveStreamTitle)")
+                        .font(.system(.caption, design: .monospaced).bold())
+                        .foregroundStyle(.green)
+                    Text(vm.secondStationName)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Spacer()
+                    Text("\(vm.secondConnectionState.label) · \(vm.secondPacketCount) pkts · STA/LTA \(String(format: "%.2f", vm.secondStats.staLtaRatio))")
+                        .font(.system(.caption2, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+
+                SeismogramCanvasView(
+                    samples: vm.secondVisibleSamples,
+                    stats: vm.secondStats,
+                    triggerEvents: vm.secondTriggerEvents,
+                    timeWindow: vm.timeWindow.rawValue,
+                    demean: vm.demean,
+                    autoScale: vm.autoScale,
+                    manualHalfRange: vm.manualHalfRange
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .gesture(
-            DragGesture(minimumDistance: 1)
-                .onChanged { value in
-                    let next = vm.spectrogramHeight - value.translation.height
-                    vm.spectrogramHeight = min(max(80, next), maxHeight)
-                }
-        )
     }
 
     private var statusColor: Color {
-        switch vm.connectionState {
+        statusColor(for: vm.connectionState)
+    }
+
+    private func statusColor(for state: ConnectionState) -> Color {
+        switch state {
         case .disconnected: return .gray
         case .connecting: return .yellow
         case .streaming: return .green

@@ -150,6 +150,7 @@ private struct NativeStationMKMapView: NSViewRepresentable {
     let stationsVersion: Int
     let showStations: Bool
     let selectedID: String?
+    let secondSelectedID: String?
     let earthquakes: [USGSEarthquake]
     let earthquakesVersion: Int
     let showEarthquakes: Bool
@@ -261,36 +262,34 @@ private struct NativeStationMKMapView: NSViewRepresentable {
         // Fast O(1) skip when neither stations nor visibility nor selection (when hiding others) changed
         let needsStationRebuild = coord.lastStationsVersion != stationsVersion
             || coord.lastShowStations != showStations
-            || (!showStations && coord.selectedID != selectedID)
+            || (!showStations && (coord.selectedID != selectedID || coord.secondSelectedID != secondSelectedID))
         if needsStationRebuild {
             coord.lastStationsVersion = stationsVersion
             coord.lastShowStations = showStations
             coord.selectedID = selectedID
+            coord.secondSelectedID = secondSelectedID
             let existingStationAnns = nsView.annotations.compactMap { $0 as? StationAnnotation }
             nsView.removeAnnotations(existingStationAnns)
             let visibleStations: [SeismicStation]
             if showStations {
                 visibleStations = stations
-            } else if let selectedID {
-                visibleStations = stations.filter { $0.id == selectedID }
             } else {
-                visibleStations = []
+                visibleStations = stations.filter { $0.id == selectedID || $0.id == secondSelectedID }
             }
             let annotations = visibleStations.map { StationAnnotation(station: $0) }
             coord.annotationsByID = Dictionary(uniqueKeysWithValues: annotations.map { ($0.station.id, $0) })
             if !annotations.isEmpty {
                 nsView.addAnnotations(annotations)
             }
-        } else if coord.selectedID != selectedID {
+        } else if coord.selectedID != selectedID || coord.secondSelectedID != secondSelectedID {
             let oldID = coord.selectedID
+            let oldSecondID = coord.secondSelectedID
             coord.selectedID = selectedID
-            if let oldID, let oldAnn = coord.annotationsByID[oldID],
-               let oldView = nsView.view(for: oldAnn) {
-                coord.styleAnnotationView(oldView, isSelected: false)
-            }
-            if let newID = selectedID, let newAnn = coord.annotationsByID[newID],
-               let newView = nsView.view(for: newAnn) {
-                coord.styleAnnotationView(newView, isSelected: true)
+            coord.secondSelectedID = secondSelectedID
+            for id in [oldID, oldSecondID, selectedID, secondSelectedID].compactMap({ $0 }) {
+                if let ann = coord.annotationsByID[id], let view = nsView.view(for: ann) {
+                    coord.styleAnnotationView(view, isSelected: id == selectedID, isSecond: id == secondSelectedID)
+                }
             }
         }
 
@@ -366,6 +365,7 @@ private struct NativeStationMKMapView: NSViewRepresentable {
         var onSelect: (SeismicStation) -> Void
         var onSelectEarthquake: (USGSEarthquake) -> Void
         var selectedID: String?
+        var secondSelectedID: String?
         var lastStationsVersion: Int = -1
         var lastShowStations: Bool?
         var lastEarthquakesVersion: Int = -1
@@ -443,12 +443,13 @@ private struct NativeStationMKMapView: NSViewRepresentable {
             view.annotation = stAnn
             view.canShowCallout = true
             view.wantsLayer = true
-            styleAnnotationView(view, isSelected: stAnn.station.id == selectedID)
+            styleAnnotationView(view, isSelected: stAnn.station.id == selectedID, isSecond: stAnn.station.id == secondSelectedID)
             return view
         }
 
-        func styleAnnotationView(_ view: MKAnnotationView, isSelected: Bool) {
-            let dotSize: CGFloat = isSelected ? 14 : 9
+        func styleAnnotationView(_ view: MKAnnotationView, isSelected: Bool, isSecond: Bool = false) {
+            let highlighted = isSelected || isSecond
+            let dotSize: CGFloat = highlighted ? 14 : 9
             let labelW: CGFloat = 68
             let labelH: CGFloat = 13
             let totalH = dotSize + 2 + labelH
@@ -457,29 +458,30 @@ private struct NativeStationMKMapView: NSViewRepresentable {
 
             view.layer?.sublayers?.forEach { $0.removeFromSuperlayer() }
 
+            let accentColor: NSColor = isSelected ? .systemTeal : (isSecond ? .systemGreen : .systemOrange)
             let dotLayer = CALayer()
             dotLayer.frame = CGRect(x: (labelW - dotSize) * 0.5, y: totalH - dotSize, width: dotSize, height: dotSize)
             dotLayer.cornerRadius = dotSize * 0.5
-            dotLayer.backgroundColor = (isSelected ? NSColor.systemTeal : NSColor.systemOrange).cgColor
-            dotLayer.borderColor = (isSelected ? NSColor.white : NSColor.black.withAlphaComponent(0.65)).cgColor
-            dotLayer.borderWidth = isSelected ? 2.0 : 1.0
+            dotLayer.backgroundColor = accentColor.cgColor
+            dotLayer.borderColor = (highlighted ? NSColor.white : NSColor.black.withAlphaComponent(0.65)).cgColor
+            dotLayer.borderWidth = highlighted ? 2.0 : 1.0
             view.layer?.addSublayer(dotLayer)
 
             if let stAnn = view.annotation as? StationAnnotation {
                 let textLayer = CATextLayer()
                 textLayer.string = "\(stAnn.station.network).\(stAnn.station.station)"
-                textLayer.font = NSFont.monospacedSystemFont(ofSize: 9.5, weight: isSelected ? .bold : .semibold)
+                textLayer.font = NSFont.monospacedSystemFont(ofSize: 9.5, weight: highlighted ? .bold : .semibold)
                 textLayer.fontSize = 9.5
                 textLayer.alignmentMode = .center
                 textLayer.contentsScale = NSScreen.main?.backingScaleFactor ?? 2.0
-                textLayer.foregroundColor = (isSelected ? NSColor.systemTeal : NSColor.white).cgColor
+                textLayer.foregroundColor = (highlighted ? accentColor : NSColor.white).cgColor
                 textLayer.backgroundColor = NSColor.black.withAlphaComponent(0.76).cgColor
                 textLayer.cornerRadius = 3
                 textLayer.frame = CGRect(x: 0, y: 0, width: labelW, height: labelH)
                 view.layer?.addSublayer(textLayer)
             }
 
-            view.zPriority = isSelected ? .max : .defaultUnselected
+            view.zPriority = highlighted ? .max : .defaultUnselected
         }
 
         func mapView(_ mapView: MKMapView, didSelect view: MKAnnotationView) {
@@ -543,6 +545,7 @@ struct StationMapView: View {
                     stationsVersion: vm.displayedStationsVersion,
                     showStations: vm.showStationsOnMap,
                     selectedID: vm.selectedStationID,
+                    secondSelectedID: vm.secondStationEnabled ? vm.secondStationID : nil,
                     earthquakes: vm.filteredEarthquakes,
                     earthquakesVersion: vm.earthquakesVersion,
                     showEarthquakes: vm.showEarthquakes,
@@ -653,6 +656,20 @@ struct StationMapView: View {
                                 .stroke(Color.primary.opacity(0.15), lineWidth: 0.5)
                         )
                         .help("Choose map style")
+
+                        if vm.secondStationEnabled {
+                            Picker("Assign", selection: $vm.assigningSecondStation) {
+                                Text("1st").tag(false)
+                                Text("2nd").tag(true)
+                            }
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
+                            .controlSize(.small)
+                            .frame(width: 84)
+                            .padding(2)
+                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 7))
+                            .help("Choose whether clicking a station assigns Primary (1st) or Secondary (2nd)")
+                        }
 
                         Spacer()
                     }
