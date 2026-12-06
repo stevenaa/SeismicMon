@@ -91,12 +91,12 @@ private struct NativeStationMKMapView: NSViewRepresentable {
             let oldID = coord.selectedID
             coord.selectedID = selectedID
             if let oldID, let oldAnn = coord.annotationsByID[oldID],
-               let oldView = nsView.view(for: oldAnn) as? MKMarkerAnnotationView {
-                oldView.markerTintColor = .systemOrange
+               let oldView = nsView.view(for: oldAnn) {
+                coord.styleAnnotationView(oldView, isSelected: false)
             }
             if let newID = selectedID, let newAnn = coord.annotationsByID[newID],
-               let newView = nsView.view(for: newAnn) as? MKMarkerAnnotationView {
-                newView.markerTintColor = .systemTeal
+               let newView = nsView.view(for: newAnn) {
+                coord.styleAnnotationView(newView, isSelected: true)
             }
         }
 
@@ -141,16 +141,24 @@ private struct NativeStationMKMapView: NSViewRepresentable {
 
         func mapView(_ mapView: MKMapView, viewFor annotation: any MKAnnotation) -> MKAnnotationView? {
             guard let stAnn = annotation as? StationAnnotation else { return nil }
-            let reuseID = "StationMarker"
-            let marker = (mapView.dequeueReusableAnnotationView(withIdentifier: reuseID) as? MKMarkerAnnotationView)
-                ?? MKMarkerAnnotationView(annotation: stAnn, reuseIdentifier: reuseID)
-            marker.annotation = stAnn
-            marker.canShowCallout = true
-            marker.glyphImage = NSImage(systemSymbolName: "waveform.path.ecg", accessibilityDescription: nil)
-            marker.markerTintColor = (stAnn.station.id == selectedID) ? .systemTeal : .systemOrange
-            marker.clusteringIdentifier = "seismic-station"
-            marker.displayPriority = .defaultHigh
-            return marker
+            let reuseID = "StationDot"
+            let view = mapView.dequeueReusableAnnotationView(withIdentifier: reuseID)
+                ?? MKAnnotationView(annotation: stAnn, reuseIdentifier: reuseID)
+            view.annotation = stAnn
+            view.canShowCallout = true
+            view.wantsLayer = true
+            styleAnnotationView(view, isSelected: stAnn.station.id == selectedID)
+            return view
+        }
+
+        func styleAnnotationView(_ view: MKAnnotationView, isSelected: Bool) {
+            let size: CGFloat = isSelected ? 15 : 10
+            view.frame = CGRect(x: 0, y: 0, width: size, height: size)
+            view.layer?.cornerRadius = size * 0.5
+            view.layer?.backgroundColor = (isSelected ? NSColor.systemTeal : NSColor.systemOrange).cgColor
+            view.layer?.borderColor = (isSelected ? NSColor.white : NSColor.black.withAlphaComponent(0.6)).cgColor
+            view.layer?.borderWidth = isSelected ? 2.0 : 1.0
+            view.zPriority = isSelected ? .max : .defaultUnselected
         }
 
         func mapView(_ mapView: MKMapView, didSelect view: MKAnnotationView) {
@@ -164,12 +172,11 @@ private struct NativeStationMKMapView: NSViewRepresentable {
             }
             let renderer = MKPolylineRenderer(polyline: faultPoly)
             if faultPoly.isPlateBoundary {
-                renderer.strokeColor = NSColor.systemOrange.withAlphaComponent(0.70)
-                renderer.lineWidth = 1.6
-                renderer.lineDashPattern = [6, 4]
+                renderer.strokeColor = NSColor.systemOrange.withAlphaComponent(0.65)
+                renderer.lineWidth = 1.4
             } else {
-                renderer.strokeColor = NSColor.systemRed.withAlphaComponent(0.82)
-                renderer.lineWidth = 2.0
+                renderer.strokeColor = NSColor.systemRed.withAlphaComponent(0.80)
+                renderer.lineWidth = 1.8
             }
             return renderer
         }

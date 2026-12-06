@@ -10,16 +10,16 @@ A native macOS SwiftUI + Metal application for monitoring real-time online seism
 - **Metal GPU Waveform Renderer & Real-Time Spectrogram**
   - Hardware-accelerated `MTKView` (`Metal` / `MetalKit`) rendering with runtime-compiled MSL shaders, reusable `MTLBuffer`, gridlines, UTC timestamps, STA/LTA trigger markers, and hover sample inspection.
   - Background `SeismicPipelineActor` handles sample buffering, min/max decimation, RMS/peak-to-peak stats, and adaptive real-time playout pacing (`0.5×`, `1× (Drum)`, `2×`, `4×`, `Instant`).
-  - Time-aligned `Accelerate` (`vDSP`) STFT spectrogram with configurable FFT window size (`64`, `128`, `256`, `512`, `1024 pt`) and resizable panel height.
+  - Time-aligned `Accelerate` (`vDSP`) STFT spectrogram with configurable FFT window size (`64`, `128`, `256`, `512`, `1024 pt`), **Auto** percentile contrast scaling (or fixed dB), and resizable panel height.
 - **Automatic STA/LTA & USGS 24-Hour Earthquakes**
   - Recursive STA (~1s) / LTA (~30s) trigger detection (`3.5×` trigger, `1.8×` detrigger) with live trigger log and visual trace highlighting.
-  - Live **USGS Earthquakes (24H)** feed (`all_day.geojson`) auto-refreshing every 5 minutes in the sidebar with magnitude badges, depth, UTC time, and click-to-open event details.
-- **Interactive Station Map (`MapKit`)**
-  - Built-in global & California station catalog (`IU`, `US`, `CI`, `BK`) plus **Load All Live Stations** intersecting EarthScope FDSNWS coordinates with live SeedLink `INFO STREAMS` discovery.
-  - Marker clustering, zoom controls (`+`, `-`, Reset World), Fast Vector / Satellite map toggle, **Faults** overlay, **Plates** (tectonic plate boundaries) overlay, live search filter, and sortable station list (Network, Station, State/Region, Country, Name, Latitude, Longitude).
+  - Live **USGS Earthquakes (24H)** feed (`all_day.geojson`, uncached) auto-refreshing every 60 seconds in the sidebar with magnitude badges, depth, UTC time, and click-to-open event details.
+- **Interactive Station Map (`MapKit`) & SQLite Cache**
+  - **Load All Live Stations** intersects EarthScope FDSNWS coordinates with live SeedLink `INFO STREAMS` discovery and persists them in a local SQLite database (`~/Library/Application Support/SeismicMon/stations.sqlite`) so subsequent launches load immediately without querying the server.
+  - Lightweight layer-backed station markers, zoom controls (`+`, `-`, Reset World), Fast Vector / Satellite map toggle, **Faults** overlay, **Plates** (tectonic plate boundaries) overlay, live search filter, and sortable station list (Network, Station, State/Region, Country, Name, Latitude, Longitude).
   - Draggable separator between the map and waveform display.
 - **macOS Native Experience**
-  - Menu bar controls (**Connection**: Connect/Disconnect `⌘R`, Server Connection Data `⌘I`, Clear Buffer `⌘L`; **Settings...** `⌘,`).
+  - Menu bar controls (**Connection**: Connect/Disconnect `⌘R`, Server Connection Data `⌘I`, Station Database `⌘D`, Clear Buffer `⌘L`; **Settings...** `⌘,`).
   - **Server Connection Inspector** window showing live protocol transcript and decoded packet feed.
   - **System / Dark / Light** theme selector in Settings.
   - Live **CPU%** and **Memory (MB)** telemetry via Darwin Mach APIs.
@@ -49,8 +49,8 @@ swift run SeismicVerify
 ## Project Structure
 
 - `Package.swift` — Swift Package Manager manifest (`SeismicCore`, `SeismicMon`, `SeismicVerify`, `SeismicCoreTests`)
-- `Sources/SeismicCore/` — miniSEED parser, SeedLink v3 client (`INFO STREAMS` + data streaming), station & fault/plate catalogs, USGS 24h earthquake feed, waveform buffer, STA/LTA detector, playout/FFT actor, Mach process metrics
-- `Sources/SeismicMon/` — SwiftUI views, Metal GPU renderer, Accelerate spectrogram view, MapKit station map, Settings & Connection Inspector windows
+- `Sources/SeismicCore/` — miniSEED parser, SeedLink v3 client (`INFO STREAMS` + data streaming), SQLite station database (`StationDatabase`), fault/plate catalogs, USGS 24h earthquake feed, waveform buffer, STA/LTA detector, playout/FFT actor, Mach process metrics
+- `Sources/SeismicMon/` — SwiftUI views, Metal GPU renderer, Accelerate spectrogram view, MapKit station map, Station Database, Settings & Connection Inspector windows
 - `Sources/SeismicVerify/` — CLI verification runner for Steim-1/Steim-2, STA/LTA, and station presets
 - `scripts/generate_icon.swift` — CoreGraphics `.icns` app icon generator
 - `build-app.sh` — Release build & `.app` bundler

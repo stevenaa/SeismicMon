@@ -107,6 +107,11 @@ struct ContentView: View {
                             .font(.caption.bold())
                             .foregroundStyle(.secondary)
                         Spacer()
+                        if let updated = vm.lastEarthquakeUpdate {
+                            Text(formatShortTime(updated))
+                                .font(.system(size: 9, design: .monospaced))
+                                .foregroundStyle(.tertiary)
+                        }
                         Button {
                             vm.refreshEarthquakes()
                         } label: {
@@ -278,6 +283,9 @@ struct ContentView: View {
                                     let next = clampedMapH + value.translation.height
                                     vm.mapHeight = min(max(100, next), maxMapH)
                                 }
+                                .onEnded { _ in
+                                    vm.saveState()
+                                }
                         )
 
                         SeismogramCanvasView(
@@ -296,7 +304,8 @@ struct ContentView: View {
                             SpectrogramView(
                                 spectrogram: vm.spectrogram,
                                 timeWindow: vm.timeWindow.rawValue,
-                                fftSize: $vm.spectrogramFFTSize
+                                fftSize: $vm.spectrogramFFTSize,
+                                autoScale: $vm.spectrogramAutoScale
                             )
                             .frame(height: min(max(80, vm.spectrogramHeight), max(100, geo.size.height - clampedMapH - 120)))
                         }
@@ -321,7 +330,8 @@ struct ContentView: View {
                             SpectrogramView(
                                 spectrogram: vm.spectrogram,
                                 timeWindow: vm.timeWindow.rawValue,
-                                fftSize: $vm.spectrogramFFTSize
+                                fftSize: $vm.spectrogramFFTSize,
+                                autoScale: $vm.spectrogramAutoScale
                             )
                             .frame(height: min(max(80, vm.spectrogramHeight), max(100, geo.size.height - 140)))
                         }

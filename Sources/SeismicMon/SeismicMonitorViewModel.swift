@@ -138,9 +138,9 @@ public final class SeismicMonitorViewModel {
     public var channel: String = "BHZ" { didSet { saveState() } }
     public var selectedStationName: String = "Albuquerque, New Mexico, USA" { didSet { saveState() } }
 
-    // Map & station catalog
-    public var stations: [SeismicStation] = SeismicStationCatalog.builtInStations { didSet { rebuildDisplayedStations() } }
-    public private(set) var displayedStations: [SeismicStation] = SeismicStationCatalog.builtInStations
+    // Map & station catalog (backed by local SQLite database)
+    public var stations: [SeismicStation] = [] { didSet { rebuildDisplayedStations() } }
+    public private(set) var displayedStations: [SeismicStation] = []
     public private(set) var displayedStationsVersion: Int = 0
     public var selectedStationID: String? = "IU.ANMO.00.BHZ" { didSet { saveState() } }
     public var stationSearchText: String = "" { didSet { saveState(); rebuildDisplayedStations() } }
@@ -151,11 +151,12 @@ public final class SeismicMonitorViewModel {
     public var showStationMap: Bool = true { didSet { saveState() } }
     public var showSpectrogram: Bool = true { didSet { saveState(); refreshVisibleState() } }
     public var spectrogramFFTSize: SpectrogramFFTSizeOption = .fft128 { didSet { saveState(); refreshVisibleState() } }
+    public var spectrogramAutoScale: Bool = true { didSet { saveState(); refreshVisibleState() } }
     public var spectrogramHeight: CGFloat = 140 { didSet { saveState() } }
     public var showFaultLines: Bool = true { didSet { saveState() } }
     public var showPlateBoundaries: Bool = true { didSet { saveState() } }
     public var useSatelliteMap: Bool = false { didSet { saveState() } }
-    public var mapHeight: CGFloat = 240 { didSet { saveState() } }
+    public var mapHeight: CGFloat = 240
 
     // Display configuration
     public var appTheme: AppThemeOption = .dark { didSet { saveState(); applyAppAppearance() } }
@@ -193,6 +194,7 @@ public final class SeismicMonitorViewModel {
     public private(set) var memoryUsageMB: Double = 0
     public private(set) var recentEarthquakes: [USGSEarthquake] = []
     public private(set) var isLoadingEarthquakes: Bool = false
+    public private(set) var lastEarthquakeUpdate: Date?
     public private(set) var earthquakeFeedError: String?
     private var isRestoringState = false
 
@@ -212,6 +214,7 @@ public final class SeismicMonitorViewModel {
         static let showStationMap = "seismicmon.showStationMap"
         static let showSpectrogram = "seismicmon.showSpectrogram"
         static let spectrogramFFTSize = "seismicmon.spectrogramFFTSize"
+        static let spectrogramAutoScale = "seismicmon.spectrogramAutoScale"
         static let spectrogramHeight = "seismicmon.spectrogramHeight"
         static let showFaultLines = "seismicmon.showFaultLines"
         static let showPlateBoundaries = "seismicmon.showPlateBoundaries"
@@ -229,6 +232,13 @@ public final class SeismicMonitorViewModel {
     public init() {
         restoreState()
         applyAppAppearance()
+        let cachedStations = StationDatabase.shared.loadStations()
+        if !cachedStations.isEmpty {
+            self.stations = cachedStations
+            appendLog("Loaded \(cachedStations.count) stations from local database.")
+        } else {
+            refreshStationCatalog()
+        }
         rebuildDisplayedStations()
         Task.detached(priority: .utility) { [weak self] in
             let name = MTLCreateSystemDefaultDevice()?.name ?? "Software"
@@ -263,6 +273,7 @@ public final class SeismicMonitorViewModel {
         defaults.set(showStationMap, forKey: StateKeys.showStationMap)
         defaults.set(showSpectrogram, forKey: StateKeys.showSpectrogram)
         defaults.set(spectrogramFFTSize.rawValue, forKey: StateKeys.spectrogramFFTSize)
+        defaults.set(spectrogramAutoScale, forKey: StateKeys.spectrogramAutoScale)
         defaults.set(Double(spectrogramHeight), forKey: StateKeys.spectrogramHeight)
         defaults.set(showFaultLines, forKey: StateKeys.showFaultLines)
         defaults.set(showPlateBoundaries, forKey: StateKeys.showPlateBoundaries)
@@ -284,7 +295,9 @@ public final class SeismicMonitorViewModel {
         defer { isRestoringState = false }
         let defaults = UserDefaults.standard
 
-        if let v = defaults.string(forKey: StateKeys.host), !v.isEmpty { host = v }
+        if let v = defaults.string(forKey: StateKeys.host), !v.isEmpty {
+            host = (v == "rtserve.iris.washington.edu") ? SeedLinkEndpoint.earthScope.host : v
+        }
         if let v = defaults.string(forKey: StateKeys.port), !v.isEmpty { portString = v }
         if let v = defaults.string(forKey: StateKeys.network), !v.isEmpty { network = v }
         if let v = defaults.string(forKey: StateKeys.station), !v.isEmpty { station = v }
@@ -316,6 +329,9 @@ public final class SeismicMonitorViewModel {
         let savedFFT = defaults.integer(forKey: StateKeys.spectrogramFFTSize)
         if let fftOpt = SpectrogramFFTSizeOption(rawValue: savedFFT) {
             spectrogramFFTSize = fftOpt
+        }
+        if defaults.object(forKey: StateKeys.spectrogramAutoScale) != nil {
+            spectrogramAutoScale = defaults.bool(forKey: StateKeys.spectrogramAutoScale)
         }
         let savedSpecH = defaults.double(forKey: StateKeys.spectrogramHeight)
         if savedSpecH >= 80 {
@@ -386,12 +402,19 @@ public final class SeismicMonitorViewModel {
     public func refreshStationCatalog() {
         guard !isLoadingStations else { return }
         isLoadingStations = true
-        appendLog("Fetching active stations from EarthScope FDSNWS...")
+        appendLog("Fetching all live stations from EarthScope SeedLink + FDSNWS...")
         Task {
             do {
                 let fetched = try await SeismicStationCatalog.fetchEarthScopeStations()
-                self.stations = fetched
-                self.appendLog("Loaded \(fetched.count) stations onto map.")
+                if !fetched.isEmpty {
+                    self.stations = fetched
+                    await Task.detached(priority: .utility) {
+                        StationDatabase.shared.replaceStations(fetched)
+                    }.value
+                    self.appendLog("Saved \(fetched.count) live stations to local database.")
+                } else {
+                    self.appendLog("No live stations returned by server.")
+                }
             } catch {
                 self.appendLog("Station catalog fetch failed: \(error.localizedDescription)")
             }
@@ -468,8 +491,10 @@ public final class SeismicMonitorViewModel {
             do {
                 let quakes = try await USGSEarthquakeService.fetchLast24Hours(limit: 50)
                 self.recentEarthquakes = quakes
+                self.lastEarthquakeUpdate = Date()
             } catch {
                 self.earthquakeFeedError = error.localizedDescription
+                self.appendLog("USGS feed error: \(error.localizedDescription)")
             }
             self.isLoadingEarthquakes = false
         }
@@ -479,7 +504,7 @@ public final class SeismicMonitorViewModel {
         Task { [weak self] in
             while !Task.isCancelled {
                 self?.refreshEarthquakes()
-                try? await Task.sleep(nanoseconds: 300_000_000_000) // 5 minutes
+                try? await Task.sleep(nanoseconds: 60_000_000_000) // 1 minute
             }
         }
     }
@@ -651,7 +676,8 @@ public final class SeismicMonitorViewModel {
                 let spd = self.waveformSpeed.rawValue
                 let wantSpec = self.showSpectrogram
                 let fftSize = self.spectrogramFFTSize.rawValue
-                if let snap = await self.pipeline.tickPlayout(speedMultiplier: spd, windowSeconds: win, includeSpectrogram: wantSpec, spectrogramFFTSize: fftSize) {
+                let specAuto = self.spectrogramAutoScale
+                if let snap = await self.pipeline.tickPlayout(speedMultiplier: spd, windowSeconds: win, includeSpectrogram: wantSpec, spectrogramFFTSize: fftSize, spectrogramAutoScale: specAuto) {
                     self.applySnapshot(snap)
                 }
                 try? await Task.sleep(nanoseconds: tickNs)
@@ -663,8 +689,9 @@ public final class SeismicMonitorViewModel {
         let win = timeWindow.rawValue
         let wantSpec = showSpectrogram
         let fftSize = spectrogramFFTSize.rawValue
+        let specAuto = spectrogramAutoScale
         Task {
-            let snap = await pipeline.snapshot(windowSeconds: win, includeSpectrogram: wantSpec, spectrogramFFTSize: fftSize)
+            let snap = await pipeline.snapshot(windowSeconds: win, includeSpectrogram: wantSpec, spectrogramFFTSize: fftSize, spectrogramAutoScale: specAuto)
             self.applySnapshot(snap)
         }
     }

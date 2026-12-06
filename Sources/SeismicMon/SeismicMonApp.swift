@@ -56,6 +56,11 @@ struct SeismicMonApp: App {
                 }
                 .keyboardShortcut("i", modifiers: .command)
 
+                Button("Station Database...") {
+                    openWindow(id: "station-database")
+                }
+                .keyboardShortcut("d", modifiers: .command)
+
                 Divider()
 
                 Button("Clear Waveform Buffer") {
@@ -71,6 +76,13 @@ struct SeismicMonApp: App {
                 .autosaveWindowFrame("SeismicMonConnectionInspector")
         }
         .defaultSize(width: 860, height: 540)
+
+        Window("Station Database", id: "station-database") {
+            StationDatabaseView(vm: viewModel)
+                .frame(minWidth: 680, minHeight: 440)
+                .autosaveWindowFrame("SeismicMonStationDatabase")
+        }
+        .defaultSize(width: 820, height: 520)
 
         Settings {
             SettingsView(vm: viewModel)

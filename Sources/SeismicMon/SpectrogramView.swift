@@ -7,6 +7,7 @@ struct SpectrogramView: View {
     let spectrogram: SpectrogramData
     let timeWindow: TimeInterval
     @Binding var fftSize: SpectrogramFFTSizeOption
+    @Binding var autoScale: Bool
 
     private let leftPad: CGFloat = 68
     private let rightPad: CGFloat = 16
@@ -24,7 +25,7 @@ struct SpectrogramView: View {
 
                     Image(decorative: cgImage, scale: 1.0)
                         .resizable()
-                        .interpolation(.medium)
+                        .interpolation(.none)
                         .frame(width: plotW, height: plotH)
                         .position(x: leftPad + plotW / 2, y: topPad + plotH / 2)
                 } else {
@@ -45,13 +46,19 @@ struct SpectrogramView: View {
                         .position(x: (leftPad - 8) / 2, y: y)
                 }
 
-                // Title & FFT Window Size selector
+                // Title, Auto Scale & FFT Window Size selector
                 VStack {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 8) {
                         Spacer()
                         Text("SPECTROGRAM (0–\(Int(nyquist)) Hz)")
                             .font(.system(size: 9, weight: .semibold, design: .monospaced))
                             .foregroundStyle(Color.white.opacity(0.75))
+
+                        Toggle("Auto", isOn: $autoScale)
+                            .toggleStyle(.checkbox)
+                            .controlSize(.mini)
+                            .foregroundStyle(Color.white.opacity(0.85))
+                            .help("Auto-scale spectrogram dB contrast (15th–99th percentile)")
 
                         Picker("FFT", selection: $fftSize) {
                             ForEach(SpectrogramFFTSizeOption.allCases) { opt in
@@ -127,7 +134,7 @@ struct SpectrogramView: View {
         )
     }
 
-    /// Deep observatory -> indigo -> magenta -> orange -> bright yellow seismic colormap
+    /// Crisp seismic spectrogram colormap: black -> deep indigo -> purple/magenta -> fiery orange -> bright yellow
     @inline(__always)
     private func colormap(_ t: Float) -> (UInt8, UInt8, UInt8) {
         let v = min(1.0, max(0.0, t))
@@ -135,26 +142,26 @@ struct SpectrogramView: View {
         let g: Float
         let b: Float
 
-        if v < 0.25 {
-            let u = v / 0.25
-            r = 0.04 + u * 0.14
-            g = 0.055 + u * 0.02
-            b = 0.08 + u * 0.34
-        } else if v < 0.55 {
-            let u = (v - 0.25) / 0.30
-            r = 0.18 + u * 0.56
-            g = 0.075 + u * 0.08
-            b = 0.42 + u * 0.12
-        } else if v < 0.80 {
-            let u = (v - 0.55) / 0.25
-            r = 0.74 + u * 0.24
-            g = 0.155 + u * 0.38
-            b = 0.54 - u * 0.42
+        if v < 0.15 {
+            let u = v / 0.15
+            r = 0.02 + u * 0.08
+            g = 0.02 + u * 0.01
+            b = 0.04 + u * 0.18
+        } else if v < 0.45 {
+            let u = (v - 0.15) / 0.30
+            r = 0.10 + u * 0.38
+            g = 0.03 + u * 0.04
+            b = 0.22 + u * 0.28
+        } else if v < 0.72 {
+            let u = (v - 0.45) / 0.27
+            r = 0.48 + u * 0.42
+            g = 0.07 + u * 0.25
+            b = 0.50 - u * 0.25
         } else {
-            let u = (v - 0.80) / 0.20
-            r = 0.98 + u * 0.02
-            g = 0.535 + u * 0.44
-            b = 0.12 + u * 0.38
+            let u = (v - 0.72) / 0.28
+            r = 0.90 + u * 0.10
+            g = 0.32 + u * 0.65
+            b = 0.25 - u * 0.10
         }
 
         return (UInt8(r * 255), UInt8(g * 255), UInt8(b * 255))

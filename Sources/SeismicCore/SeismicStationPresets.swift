@@ -32,7 +32,6 @@ public struct SeedLinkEndpoint: Hashable, Identifiable, Sendable {
 
     public static let allEndpoints: [SeedLinkEndpoint] = [
         .earthScope,
-        .irisLegacy,
         .raspberryShake
     ]
 }

@@ -61,6 +61,7 @@ public actor SeismicPipelineActor {
     private var cachedSpectrogram: SpectrogramData = .empty
     private var cachedSpectrogramWindow: TimeInterval = 0
     private var cachedSpectrogramFFT: Int = 0
+    private var cachedSpectrogramAutoScale: Bool = true
 
     public init() {}
 
@@ -100,6 +101,7 @@ public actor SeismicPipelineActor {
         windowSeconds: TimeInterval,
         includeSpectrogram: Bool = false,
         spectrogramFFTSize: Int = 128,
+        spectrogramAutoScale: Bool = true,
         maxDisplayPoints: Int = 2048
     ) -> WaveformSnapshot? {
         let now = ContinuousClock.now
@@ -161,6 +163,7 @@ public actor SeismicPipelineActor {
             windowSeconds: windowSeconds,
             includeSpectrogram: includeSpectrogram,
             spectrogramFFTSize: spectrogramFFTSize,
+            spectrogramAutoScale: spectrogramAutoScale,
             maxDisplayPoints: maxDisplayPoints
         )
     }
@@ -169,6 +172,7 @@ public actor SeismicPipelineActor {
         windowSeconds: TimeInterval,
         includeSpectrogram: Bool = false,
         spectrogramFFTSize: Int = 128,
+        spectrogramAutoScale: Bool = true,
         maxDisplayPoints: Int = 2048
     ) -> WaveformSnapshot {
         let raw = buffer.samplesSlice(inWindow: windowSeconds)
@@ -213,17 +217,23 @@ public actor SeismicPipelineActor {
         let spec: SpectrogramData
         if includeSpectrogram {
             let now = ContinuousClock.now
-            let configChanged = (cachedSpectrogramWindow != windowSeconds || cachedSpectrogramFFT != spectrogramFFTSize)
+            let configChanged = (
+                cachedSpectrogramWindow != windowSeconds ||
+                cachedSpectrogramFFT != spectrogramFFTSize ||
+                cachedSpectrogramAutoScale != spectrogramAutoScale
+            )
             if configChanged || (now - lastSpectrogramCompute >= .milliseconds(250)) {
                 spec = computeSpectrogram(
                     from: raw,
                     windowSeconds: windowSeconds,
                     sampleRate: sampleRate,
-                    fftSize: spectrogramFFTSize
+                    fftSize: spectrogramFFTSize,
+                    autoScale: spectrogramAutoScale
                 )
                 cachedSpectrogram = spec
                 cachedSpectrogramWindow = windowSeconds
                 cachedSpectrogramFFT = spectrogramFFTSize
+                cachedSpectrogramAutoScale = spectrogramAutoScale
                 lastSpectrogramCompute = now
             } else {
                 spec = cachedSpectrogram
@@ -248,14 +258,15 @@ public actor SeismicPipelineActor {
         from raw: ArraySlice<WaveformSample>,
         windowSeconds: TimeInterval,
         sampleRate: Double,
-        fftSize requestedFFT: Int
+        fftSize requestedFFT: Int,
+        autoScale: Bool
     ) -> SpectrogramData {
         let fftSize = [64, 128, 256, 512, 1024].contains(requestedFFT) ? requestedFFT : 128
         let halfSize = fftSize / 2
         guard raw.count >= fftSize, let endTime = raw.last?.time else { return .empty }
 
         let startTime = endTime.addingTimeInterval(-windowSeconds)
-        let totalCols = 140
+        let totalCols = 320
 
         var window = [Float](repeating: 0, count: fftSize)
         vDSP_hann_window(&window, vDSP_Length(fftSize), Int32(vDSP_HANN_NORM))
@@ -271,11 +282,9 @@ public actor SeismicPipelineActor {
         var imag = [Float](repeating: 0, count: halfSize)
         var windowed = [Float](repeating: 0, count: fftSize)
         var mags = [Float](repeating: 0, count: halfSize)
+        var allDBValues: [Float] = []
+        allDBValues.reserveCapacity(totalCols * halfSize)
 
-        var globalMin: Float = .infinity
-        var globalMax: Float = -.infinity
-
-        // Binary-search helper for start index of each time column
         func lowerBound(for target: Date) -> Int {
             var lo = raw.startIndex
             var hi = raw.endIndex
@@ -299,12 +308,11 @@ public actor SeismicPipelineActor {
             let idx = lowerBound(for: winStart)
             guard idx + fftSize <= raw.endIndex else { continue }
 
-            // Verify samples are contiguous (not separated by a huge gap)
             let spanSec = raw[idx + fftSize - 1].time.timeIntervalSince(raw[idx].time)
             let expectedSec = Double(fftSize) / max(1.0, sampleRate)
             if spanSec > expectedSec * 2.5 { continue }
 
-            // Local window demean to eliminate DC / low-frequency drift leakage
+            // Local window demean
             var localSum = 0.0
             for k in 0..<fftSize {
                 localSum += raw[idx + k].value
@@ -328,21 +336,36 @@ public actor SeismicPipelineActor {
                 }
             }
 
+            // Normalize by FFT size so dB levels are consistent across 64..1024 pt
+            let normFactor = Float(fftSize * fftSize)
             var col = [Float](repeating: 0, count: halfSize)
             for b in 0..<halfSize {
-                let db = 10.0 * log10f(max(mags[b], 1e-6))
+                let db = 10.0 * log10f(max(mags[b] / normFactor, 1e-8))
                 col[b] = db
-                if db < globalMin { globalMin = db }
-                if db > globalMax { globalMax = db }
+                allDBValues.append(db)
             }
             rawDBColumns[colIdx] = col
         }
 
-        guard globalMax > globalMin else { return .empty }
-        let span = max(25.0, globalMax - globalMin)
+        guard !allDBValues.isEmpty else { return .empty }
+
+        let floorDB: Float
+        let ceilDB: Float
+        if autoScale {
+            allDBValues.sort()
+            let loIdx = min(allDBValues.count - 1, max(0, Int(Double(allDBValues.count) * 0.15)))
+            let hiIdx = min(allDBValues.count - 1, max(0, Int(Double(allDBValues.count) * 0.99)))
+            floorDB = allDBValues[loIdx]
+            ceilDB = max(floorDB + 18.0, allDBValues[hiIdx])
+        } else {
+            floorDB = 10.0
+            ceilDB = 75.0
+        }
+
+        let span = max(12.0, ceilDB - floorDB)
         let normCols: [[Float]?] = rawDBColumns.map { maybeCol in
             guard let col = maybeCol else { return nil }
-            return col.map { min(1.0, max(0.0, ($0 - globalMin) / span)) }
+            return col.map { min(1.0, max(0.0, ($0 - floorDB) / span)) }
         }
 
         return SpectrogramData(

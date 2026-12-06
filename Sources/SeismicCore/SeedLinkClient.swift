@@ -127,10 +127,8 @@ public final class SeedLinkClient: @unchecked Sendable {
             }
         }
 
-        let trimmedXML = String(data: xmlData, encoding: .utf8)?
-            .trimmingCharacters(in: .controlCharacters.union(.whitespacesAndNewlines)) ?? ""
-        guard let cleanData = trimmedXML.data(using: .utf8) else { return [] }
-        return SeedLinkInfoXMLParser.parseStreams(from: cleanData)
+        let cleanBytes = Data(xmlData.filter { $0 != 0 })
+        return SeedLinkInfoXMLParser.parseStreams(from: cleanBytes)
     }
 
     // MARK: - Private Connection & Protocol Loop
@@ -441,8 +439,7 @@ private final class SeedLinkInfoXMLParser: NSObject, XMLParserDelegate {
         } else if elementName == "stream" {
             let loc = (attributeDict["location"] ?? "").trimmingCharacters(in: .whitespaces)
             let chan = (attributeDict["seedname"] ?? "").trimmingCharacters(in: .whitespaces)
-            let type = (attributeDict["type"] ?? "D").trimmingCharacters(in: .whitespaces)
-            if type == "D" || type.isEmpty, !currentNetwork.isEmpty, !currentStation.isEmpty, !chan.isEmpty {
+            if !currentNetwork.isEmpty, !currentStation.isEmpty, !chan.isEmpty {
                 streams.append(SeedLinkStreamInfo(
                     network: currentNetwork,
                     station: currentStation,
