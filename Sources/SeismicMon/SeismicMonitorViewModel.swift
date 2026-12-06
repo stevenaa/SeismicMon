@@ -53,6 +53,17 @@ public enum AppThemeOption: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+public enum SpectrogramFFTSizeOption: Int, CaseIterable, Identifiable, Sendable {
+    case fft64 = 64
+    case fft128 = 128
+    case fft256 = 256
+    case fft512 = 512
+    case fft1024 = 1024
+
+    public var id: Int { rawValue }
+    public var label: String { "\(rawValue) pt" }
+}
+
 public enum StationSortOption: String, CaseIterable, Identifiable, Sendable {
     case network = "Network"
     case station = "Station"
@@ -138,6 +149,9 @@ public final class SeismicMonitorViewModel {
     public var showStationList: Bool = false { didSet { saveState() } }
     public var isLoadingStations: Bool = false
     public var showStationMap: Bool = true { didSet { saveState() } }
+    public var showSpectrogram: Bool = true { didSet { saveState(); refreshVisibleState() } }
+    public var spectrogramFFTSize: SpectrogramFFTSizeOption = .fft128 { didSet { saveState(); refreshVisibleState() } }
+    public var spectrogramHeight: CGFloat = 140 { didSet { saveState() } }
     public var showFaultLines: Bool = true { didSet { saveState() } }
     public var showPlateBoundaries: Bool = true { didSet { saveState() } }
     public var useSatelliteMap: Bool = false { didSet { saveState() } }
@@ -160,6 +174,7 @@ public final class SeismicMonitorViewModel {
     public private(set) var lastPacketTime: Date?
     public private(set) var latencySeconds: Double?
     public private(set) var visibleSamples: [WaveformSample] = []
+    public private(set) var spectrogram: SpectrogramData = .empty
     public private(set) var stats: WaveformStats = .empty
     public private(set) var triggerEvents: [SeismicTriggerEvent] = []
     public private(set) var logs: [String] = []
@@ -176,6 +191,9 @@ public final class SeismicMonitorViewModel {
     public private(set) var gpuDeviceName: String = "Metal GPU"
     public private(set) var cpuUsagePercent: Double = 0
     public private(set) var memoryUsageMB: Double = 0
+    public private(set) var recentEarthquakes: [USGSEarthquake] = []
+    public private(set) var isLoadingEarthquakes: Bool = false
+    public private(set) var earthquakeFeedError: String?
     private var isRestoringState = false
 
     private enum StateKeys {
@@ -192,6 +210,9 @@ public final class SeismicMonitorViewModel {
         static let stationSortAscending = "seismicmon.stationSortAscending"
         static let showStationList = "seismicmon.showStationList"
         static let showStationMap = "seismicmon.showStationMap"
+        static let showSpectrogram = "seismicmon.showSpectrogram"
+        static let spectrogramFFTSize = "seismicmon.spectrogramFFTSize"
+        static let spectrogramHeight = "seismicmon.spectrogramHeight"
         static let showFaultLines = "seismicmon.showFaultLines"
         static let showPlateBoundaries = "seismicmon.showPlateBoundaries"
         static let useSatelliteMap = "seismicmon.useSatelliteMap"
@@ -216,6 +237,7 @@ public final class SeismicMonitorViewModel {
             }
         }
         startResourceMonitor()
+        startEarthquakeFeedRefresh()
         if UserDefaults.standard.bool(forKey: StateKeys.wasStreaming) {
             Task { @MainActor [weak self] in
                 self?.connect()
@@ -239,6 +261,9 @@ public final class SeismicMonitorViewModel {
         defaults.set(stationSortAscending, forKey: StateKeys.stationSortAscending)
         defaults.set(showStationList, forKey: StateKeys.showStationList)
         defaults.set(showStationMap, forKey: StateKeys.showStationMap)
+        defaults.set(showSpectrogram, forKey: StateKeys.showSpectrogram)
+        defaults.set(spectrogramFFTSize.rawValue, forKey: StateKeys.spectrogramFFTSize)
+        defaults.set(Double(spectrogramHeight), forKey: StateKeys.spectrogramHeight)
         defaults.set(showFaultLines, forKey: StateKeys.showFaultLines)
         defaults.set(showPlateBoundaries, forKey: StateKeys.showPlateBoundaries)
         defaults.set(useSatelliteMap, forKey: StateKeys.useSatelliteMap)
@@ -284,6 +309,17 @@ public final class SeismicMonitorViewModel {
         }
         if defaults.object(forKey: StateKeys.showStationMap) != nil {
             showStationMap = defaults.bool(forKey: StateKeys.showStationMap)
+        }
+        if defaults.object(forKey: StateKeys.showSpectrogram) != nil {
+            showSpectrogram = defaults.bool(forKey: StateKeys.showSpectrogram)
+        }
+        let savedFFT = defaults.integer(forKey: StateKeys.spectrogramFFTSize)
+        if let fftOpt = SpectrogramFFTSizeOption(rawValue: savedFFT) {
+            spectrogramFFTSize = fftOpt
+        }
+        let savedSpecH = defaults.double(forKey: StateKeys.spectrogramHeight)
+        if savedSpecH >= 80 {
+            spectrogramHeight = CGFloat(savedSpecH)
         }
         if defaults.object(forKey: StateKeys.showFaultLines) != nil {
             showFaultLines = defaults.bool(forKey: StateKeys.showFaultLines)
@@ -424,6 +460,30 @@ public final class SeismicMonitorViewModel {
         }
     }
 
+    public func refreshEarthquakes() {
+        guard !isLoadingEarthquakes else { return }
+        isLoadingEarthquakes = true
+        earthquakeFeedError = nil
+        Task {
+            do {
+                let quakes = try await USGSEarthquakeService.fetchLast24Hours(limit: 50)
+                self.recentEarthquakes = quakes
+            } catch {
+                self.earthquakeFeedError = error.localizedDescription
+            }
+            self.isLoadingEarthquakes = false
+        }
+    }
+
+    private func startEarthquakeFeedRefresh() {
+        Task { [weak self] in
+            while !Task.isCancelled {
+                self?.refreshEarthquakes()
+                try? await Task.sleep(nanoseconds: 300_000_000_000) // 5 minutes
+            }
+        }
+    }
+
     public func toggleConnection() {
         if connectionState.isActive {
             disconnect()
@@ -435,6 +495,7 @@ public final class SeismicMonitorViewModel {
     public func connect() {
         disconnect()
         visibleSamples = []
+        spectrogram = .empty
         stats = .empty
         triggerEvents = []
         packetCount = 0
@@ -474,6 +535,7 @@ public final class SeismicMonitorViewModel {
 
     public func clearBuffer() {
         visibleSamples = []
+        spectrogram = .empty
         stats = .empty
         triggerEvents = []
         Task {
@@ -501,6 +563,15 @@ public final class SeismicMonitorViewModel {
 
         streamTask = Task { [weak self] in
             guard let self else { return }
+            let watchdog = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 20_000_000_000)
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    guard let self, self.connectionState == .streaming, self.packetCount == 0 else { return }
+                    self.appendLog("No packets after 20s — \(net).\(sta).\(loc.isEmpty ? "--" : loc).\(chan) may be offline or on a different channel (try Load All Live Stations).")
+                }
+            }
+            defer { watchdog.cancel() }
             do {
                 let events = client.stream(
                     host: self.host.trimmingCharacters(in: .whitespaces),
@@ -578,7 +649,9 @@ public final class SeismicMonitorViewModel {
                 guard let self else { break }
                 let win = self.timeWindow.rawValue
                 let spd = self.waveformSpeed.rawValue
-                if let snap = await self.pipeline.tickPlayout(speedMultiplier: spd, windowSeconds: win) {
+                let wantSpec = self.showSpectrogram
+                let fftSize = self.spectrogramFFTSize.rawValue
+                if let snap = await self.pipeline.tickPlayout(speedMultiplier: spd, windowSeconds: win, includeSpectrogram: wantSpec, spectrogramFFTSize: fftSize) {
                     self.applySnapshot(snap)
                 }
                 try? await Task.sleep(nanoseconds: tickNs)
@@ -588,8 +661,10 @@ public final class SeismicMonitorViewModel {
 
     public func refreshVisibleState() {
         let win = timeWindow.rawValue
+        let wantSpec = showSpectrogram
+        let fftSize = spectrogramFFTSize.rawValue
         Task {
-            let snap = await pipeline.snapshot(windowSeconds: win)
+            let snap = await pipeline.snapshot(windowSeconds: win, includeSpectrogram: wantSpec, spectrogramFFTSize: fftSize)
             self.applySnapshot(snap)
         }
     }
@@ -601,6 +676,7 @@ public final class SeismicMonitorViewModel {
         lastPacketTime = Date()
         latencySeconds = snap.latencySeconds
         visibleSamples = snap.samples
+        spectrogram = snap.spectrogram
         stats = snap.stats
         triggerEvents = snap.triggerEvents
     }

@@ -1,10 +1,30 @@
+import Accelerate
 import Foundation
+
+/// 2D time-frequency STFT spectrogram matrix computed off the main thread.
+public struct SpectrogramData: Sendable {
+    /// Column-major [timeCol][freqBin] normalized 0.0...1.0 (nil column = no data at that time)
+    public let columns: [[Float]?]
+    public let freqBins: Int
+    public let nyquistHz: Double
+    public let startTime: Date
+    public let endTime: Date
+
+    public static let empty = SpectrogramData(
+        columns: [],
+        freqBins: 0,
+        nyquistHz: 10.0,
+        startTime: Date(),
+        endTime: Date()
+    )
+}
 
 /// Lightweight UI-ready snapshot produced on a background thread.
 public struct WaveformSnapshot: Sendable {
     public let samples: [WaveformSample]
     public let stats: WaveformStats
     public let triggerEvents: [SeismicTriggerEvent]
+    public let spectrogram: SpectrogramData
     public let sampleRate: Double
     public let encodingName: String
     public let latencySeconds: Double
@@ -14,6 +34,7 @@ public struct WaveformSnapshot: Sendable {
         samples: [],
         stats: .empty,
         triggerEvents: [],
+        spectrogram: .empty,
         sampleRate: 0,
         encodingName: "—",
         latencySeconds: 0,
@@ -36,6 +57,10 @@ public actor SeismicPipelineActor {
     private var pendingHead: Int = 0
     private var fractionalSampleAccumulator: Double = 0
     private var lastPlayoutTick: ContinuousClock.Instant?
+    private var lastSpectrogramCompute: ContinuousClock.Instant = .now - .seconds(1)
+    private var cachedSpectrogram: SpectrogramData = .empty
+    private var cachedSpectrogramWindow: TimeInterval = 0
+    private var cachedSpectrogramFFT: Int = 0
 
     public init() {}
 
@@ -45,6 +70,7 @@ public actor SeismicPipelineActor {
         pendingHead = 0
         fractionalSampleAccumulator = 0
         lastPlayoutTick = nil
+        cachedSpectrogram = .empty
         packetCount = 0
         sampleRate = 20.0
         encodingName = "—"
@@ -69,7 +95,13 @@ public actor SeismicPipelineActor {
     }
 
     /// Drains samples from the playout queue at the requested speed multiplier (<= 0 drains immediately).
-    public func tickPlayout(speedMultiplier userSpeed: Double = 1.0, windowSeconds: TimeInterval, maxDisplayPoints: Int = 2048) -> WaveformSnapshot? {
+    public func tickPlayout(
+        speedMultiplier userSpeed: Double = 1.0,
+        windowSeconds: TimeInterval,
+        includeSpectrogram: Bool = false,
+        spectrogramFFTSize: Int = 128,
+        maxDisplayPoints: Int = 2048
+    ) -> WaveformSnapshot? {
         let now = ContinuousClock.now
         let elapsed: TimeInterval
         if let prev = lastPlayoutTick {
@@ -125,10 +157,20 @@ public actor SeismicPipelineActor {
         }
 
         buffer.append(samples: slice, sampleRate: sampleRate)
-        return snapshot(windowSeconds: windowSeconds, maxDisplayPoints: maxDisplayPoints)
+        return snapshot(
+            windowSeconds: windowSeconds,
+            includeSpectrogram: includeSpectrogram,
+            spectrogramFFTSize: spectrogramFFTSize,
+            maxDisplayPoints: maxDisplayPoints
+        )
     }
 
-    public func snapshot(windowSeconds: TimeInterval, maxDisplayPoints: Int = 2048) -> WaveformSnapshot {
+    public func snapshot(
+        windowSeconds: TimeInterval,
+        includeSpectrogram: Bool = false,
+        spectrogramFFTSize: Int = 128,
+        maxDisplayPoints: Int = 2048
+    ) -> WaveformSnapshot {
         let raw = buffer.samplesSlice(inWindow: windowSeconds)
         let stats = buffer.stats(inWindow: windowSeconds)
         let triggers = buffer.triggerEvents
@@ -168,14 +210,147 @@ public actor SeismicPipelineActor {
             displaySamples = Array(raw)
         }
 
+        let spec: SpectrogramData
+        if includeSpectrogram {
+            let now = ContinuousClock.now
+            let configChanged = (cachedSpectrogramWindow != windowSeconds || cachedSpectrogramFFT != spectrogramFFTSize)
+            if configChanged || (now - lastSpectrogramCompute >= .milliseconds(250)) {
+                spec = computeSpectrogram(
+                    from: raw,
+                    windowSeconds: windowSeconds,
+                    sampleRate: sampleRate,
+                    fftSize: spectrogramFFTSize
+                )
+                cachedSpectrogram = spec
+                cachedSpectrogramWindow = windowSeconds
+                cachedSpectrogramFFT = spectrogramFFTSize
+                lastSpectrogramCompute = now
+            } else {
+                spec = cachedSpectrogram
+            }
+        } else {
+            spec = .empty
+        }
+
         return WaveformSnapshot(
             samples: displaySamples,
             stats: stats,
             triggerEvents: triggers,
+            spectrogram: spec,
             sampleRate: sampleRate,
             encodingName: encodingName,
             latencySeconds: latencySeconds,
             packetCount: packetCount
+        )
+    }
+
+    private func computeSpectrogram(
+        from raw: ArraySlice<WaveformSample>,
+        windowSeconds: TimeInterval,
+        sampleRate: Double,
+        fftSize requestedFFT: Int
+    ) -> SpectrogramData {
+        let fftSize = [64, 128, 256, 512, 1024].contains(requestedFFT) ? requestedFFT : 128
+        let halfSize = fftSize / 2
+        guard raw.count >= fftSize, let endTime = raw.last?.time else { return .empty }
+
+        let startTime = endTime.addingTimeInterval(-windowSeconds)
+        let totalCols = 140
+
+        var window = [Float](repeating: 0, count: fftSize)
+        vDSP_hann_window(&window, vDSP_Length(fftSize), Int32(vDSP_HANN_NORM))
+
+        let log2n = vDSP_Length(log2(Double(fftSize)))
+        guard let fftSetup = vDSP_create_fftsetup(log2n, FFTRadix(kFFTRadix2)) else {
+            return .empty
+        }
+        defer { vDSP_destroy_fftsetup(fftSetup) }
+
+        var rawDBColumns: [[Float]?] = Array(repeating: nil, count: totalCols)
+        var real = [Float](repeating: 0, count: halfSize)
+        var imag = [Float](repeating: 0, count: halfSize)
+        var windowed = [Float](repeating: 0, count: fftSize)
+        var mags = [Float](repeating: 0, count: halfSize)
+
+        var globalMin: Float = .infinity
+        var globalMax: Float = -.infinity
+
+        // Binary-search helper for start index of each time column
+        func lowerBound(for target: Date) -> Int {
+            var lo = raw.startIndex
+            var hi = raw.endIndex
+            while lo < hi {
+                let mid = (lo + hi) / 2
+                if raw[mid].time < target {
+                    lo = mid + 1
+                } else {
+                    hi = mid
+                }
+            }
+            return lo
+        }
+
+        let halfWindowDuration = Double(fftSize) / (2.0 * max(1.0, sampleRate))
+
+        for colIdx in 0..<totalCols {
+            let frac = (Double(colIdx) + 0.5) / Double(totalCols)
+            let colCenterTime = startTime.addingTimeInterval(frac * windowSeconds)
+            let winStart = colCenterTime.addingTimeInterval(-halfWindowDuration)
+            let idx = lowerBound(for: winStart)
+            guard idx + fftSize <= raw.endIndex else { continue }
+
+            // Verify samples are contiguous (not separated by a huge gap)
+            let spanSec = raw[idx + fftSize - 1].time.timeIntervalSince(raw[idx].time)
+            let expectedSec = Double(fftSize) / max(1.0, sampleRate)
+            if spanSec > expectedSec * 2.5 { continue }
+
+            // Local window demean to eliminate DC / low-frequency drift leakage
+            var localSum = 0.0
+            for k in 0..<fftSize {
+                localSum += raw[idx + k].value
+            }
+            let localMean = localSum / Double(fftSize)
+
+            for k in 0..<fftSize {
+                windowed[k] = Float(raw[idx + k].value - localMean) * window[k]
+            }
+
+            windowed.withUnsafeBufferPointer { wPtr in
+                wPtr.baseAddress!.withMemoryRebound(to: DSPComplex.self, capacity: halfSize) { complexPtr in
+                    real.withUnsafeMutableBufferPointer { rBuf in
+                        imag.withUnsafeMutableBufferPointer { iBuf in
+                            var split = DSPSplitComplex(realp: rBuf.baseAddress!, imagp: iBuf.baseAddress!)
+                            vDSP_ctoz(complexPtr, 2, &split, 1, vDSP_Length(halfSize))
+                            vDSP_fft_zrip(fftSetup, &split, 1, log2n, FFTDirection(FFT_FORWARD))
+                            vDSP_zvmags(&split, 1, &mags, 1, vDSP_Length(halfSize))
+                        }
+                    }
+                }
+            }
+
+            var col = [Float](repeating: 0, count: halfSize)
+            for b in 0..<halfSize {
+                let db = 10.0 * log10f(max(mags[b], 1e-6))
+                col[b] = db
+                if db < globalMin { globalMin = db }
+                if db > globalMax { globalMax = db }
+            }
+            rawDBColumns[colIdx] = col
+        }
+
+        guard globalMax > globalMin else { return .empty }
+        let span = max(25.0, globalMax - globalMin)
+        let normCols: [[Float]?] = rawDBColumns.map { maybeCol in
+            guard let col = maybeCol else { return nil }
+            return col.map { min(1.0, max(0.0, ($0 - globalMin) / span)) }
+        }
+
+        return SpectrogramData(
+            columns: normCols,
+            freqBins: halfSize,
+            nyquistHz: max(1.0, sampleRate / 2.0),
+            startTime: startTime,
+            endTime: endTime
         )
     }
 }

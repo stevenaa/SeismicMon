@@ -32,6 +32,13 @@ public enum SeedLinkError: Error, LocalizedError, Sendable {
     }
 }
 
+public struct SeedLinkStreamInfo: Hashable, Sendable {
+    public let network: String
+    public let station: String
+    public let location: String
+    public let channel: String
+}
+
 /// Async SeedLink v3 TCP client built on Apple Network.framework.
 public final class SeedLinkClient: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.seismicmon.seedlink", qos: .userInitiated)
@@ -87,6 +94,45 @@ public final class SeedLinkClient: @unchecked Sendable {
         }
     }
 
+    /// Queries SeedLink `INFO STREAMS` to discover which stations/channels are actively streaming right now.
+    public static func fetchLiveStreams(host: String, port: UInt16 = 18000) async throws -> [SeedLinkStreamInfo] {
+        guard let nwPort = NWEndpoint.Port(rawValue: port), !host.isEmpty else {
+            throw SeedLinkError.invalidEndpoint(host, port)
+        }
+        let client = SeedLinkClient()
+        let tcpOptions = NWProtocolTCP.Options()
+        tcpOptions.noDelay = true
+        let conn = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: NWParameters(tls: nil, tcp: tcpOptions))
+        defer { conn.cancel() }
+
+        try await client.waitForReady(conn, timeoutSeconds: 10, onStatus: { _ in })
+        try await client.sendCommand(conn, "HELLO")
+        _ = try await client.readLine(conn, timeoutSeconds: 6)
+        _ = try? await client.readLine(conn, timeoutSeconds: 1.5)
+
+        try await client.sendCommand(conn, "INFO STREAMS")
+        var xmlData = Data()
+        while true {
+            let packet = try await client.readExact(conn, count: 520)
+            let header = packet.prefix(8)
+            let payload = packet.dropFirst(8)
+            if header.starts(with: Data("SLINFO".utf8)) {
+                xmlData.append(payload)
+                let contByte = header[header.startIndex + 7]
+                if contByte != UInt8(ascii: "*") {
+                    break
+                }
+            } else {
+                break
+            }
+        }
+
+        let trimmedXML = String(data: xmlData, encoding: .utf8)?
+            .trimmingCharacters(in: .controlCharacters.union(.whitespacesAndNewlines)) ?? ""
+        guard let cleanData = trimmedXML.data(using: .utf8) else { return [] }
+        return SeedLinkInfoXMLParser.parseStreams(from: cleanData)
+    }
+
     // MARK: - Private Connection & Protocol Loop
 
     private func runStream(
@@ -113,7 +159,7 @@ public final class SeedLinkClient: @unchecked Sendable {
         self.connection = conn
 
         continuation.yield(.statusMessage("Connecting to \(host):\(port)..."))
-        try await waitForReady(conn, timeoutSeconds: 10, onStatus: { msg in
+        try await waitForReady(conn, host: host, port: port, timeoutSeconds: 20, onStatus: { msg in
             continuation.yield(.statusMessage(msg))
         })
 
@@ -228,11 +274,14 @@ public final class SeedLinkClient: @unchecked Sendable {
 
     private func waitForReady(
         _ conn: NWConnection,
+        host: String = "",
+        port: UInt16 = 18000,
         timeoutSeconds: TimeInterval,
         onStatus: @escaping @Sendable (String) -> Void
     ) async throws {
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
             let resumed = OSAllocatedUnfairLock(initialState: false)
+            let lastWaiting = OSAllocatedUnfairLock<String?>(initialState: nil)
 
             let timeoutTask = Task {
                 try? await Task.sleep(nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
@@ -243,14 +292,19 @@ public final class SeedLinkClient: @unchecked Sendable {
                 }
                 if didTimeout {
                     conn.cancel()
-                    cont.resume(throwing: SeedLinkError.connectionFailed("Connection timed out after \(Int(timeoutSeconds))s"))
+                    let reason = lastWaiting.withLock { $0 }
+                    let target = host.isEmpty ? "server" : "\(host):\(port)"
+                    let detail = reason.map { " (\($0))" } ?? ""
+                    cont.resume(throwing: SeedLinkError.connectionFailed("Connection to \(target) timed out after \(Int(timeoutSeconds))s\(detail)"))
                 }
             }
 
             conn.stateUpdateHandler = { state in
                 switch state {
                 case .waiting(let err):
-                    onStatus("Waiting on network: \(err.localizedDescription)")
+                    let desc = err.localizedDescription
+                    lastWaiting.withLock { $0 = desc }
+                    onStatus("Waiting on network: \(desc)")
                 case .ready, .failed, .cancelled:
                     let shouldResume = resumed.withLock { alreadyResumed in
                         if alreadyResumed { return false }
@@ -356,6 +410,45 @@ public final class SeedLinkClient: @unchecked Sendable {
                 } else {
                     cont.resume(throwing: SeedLinkError.connectionClosed)
                 }
+            }
+        }
+    }
+}
+
+private final class SeedLinkInfoXMLParser: NSObject, XMLParserDelegate {
+    private var currentNetwork = ""
+    private var currentStation = ""
+    private var streams: [SeedLinkStreamInfo] = []
+
+    static func parseStreams(from data: Data) -> [SeedLinkStreamInfo] {
+        let delegate = SeedLinkInfoXMLParser()
+        let parser = XMLParser(data: data)
+        parser.delegate = delegate
+        parser.parse()
+        return delegate.streams
+    }
+
+    func parser(
+        _ parser: XMLParser,
+        didStartElement elementName: String,
+        namespaceURI: String?,
+        qualifiedName qName: String?,
+        attributes attributeDict: [String: String] = [:]
+    ) {
+        if elementName == "station" {
+            currentNetwork = (attributeDict["network"] ?? "").trimmingCharacters(in: .whitespaces)
+            currentStation = (attributeDict["name"] ?? "").trimmingCharacters(in: .whitespaces)
+        } else if elementName == "stream" {
+            let loc = (attributeDict["location"] ?? "").trimmingCharacters(in: .whitespaces)
+            let chan = (attributeDict["seedname"] ?? "").trimmingCharacters(in: .whitespaces)
+            let type = (attributeDict["type"] ?? "D").trimmingCharacters(in: .whitespaces)
+            if type == "D" || type.isEmpty, !currentNetwork.isEmpty, !currentStation.isEmpty, !chan.isEmpty {
+                streams.append(SeedLinkStreamInfo(
+                    network: currentNetwork,
+                    station: currentStation,
+                    location: loc,
+                    channel: chan
+                ))
             }
         }
     }

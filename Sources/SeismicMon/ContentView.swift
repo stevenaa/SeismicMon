@@ -97,6 +97,72 @@ struct ContentView: View {
                         }
                     }
                 }
+
+                Divider()
+
+                // USGS Latest Earthquakes (Last 24 Hours)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("USGS EARTHQUAKES (24H)")
+                            .font(.caption.bold())
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button {
+                            vm.refreshEarthquakes()
+                        } label: {
+                            if vm.isLoadingEarthquakes {
+                                ProgressView()
+                                    .controlSize(.mini)
+                            } else {
+                                Image(systemName: "arrow.clockwise")
+                                    .font(.caption)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .help("Refresh USGS 24-hour earthquake feed")
+                    }
+
+                    if let err = vm.earthquakeFeedError, vm.recentEarthquakes.isEmpty {
+                        Text("Feed unavailable: \(err)")
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+                    } else if vm.recentEarthquakes.isEmpty {
+                        Text("Loading recent earthquakes...")
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+                    } else {
+                        ForEach(vm.recentEarthquakes.prefix(15)) { quake in
+                            Button {
+                                if let url = quake.url {
+                                    NSWorkspace.shared.open(url)
+                                }
+                            } label: {
+                                HStack(alignment: .top, spacing: 6) {
+                                    Text(String(format: "M%.1f", quake.magnitude))
+                                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 2)
+                                        .background(magnitudeColor(quake.magnitude).opacity(0.20), in: RoundedRectangle(cornerRadius: 4))
+                                        .foregroundStyle(magnitudeColor(quake.magnitude))
+
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(quake.place)
+                                            .font(.caption)
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(1)
+                                        Text("\(formatShortTime(quake.time)) · \(String(format: "%.0f km", quake.depthKm))")
+                                            .font(.system(size: 10, design: .monospaced))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer(minLength: 0)
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .help("Open USGS event details in browser")
+                        }
+                    }
+                }
             }
             .padding(14)
         }
@@ -152,6 +218,9 @@ struct ContentView: View {
                     .toggleStyle(.checkbox)
 
                 Toggle("Map", isOn: $vm.showStationMap)
+                    .toggleStyle(.checkbox)
+
+                Toggle("Spectrogram", isOn: $vm.showSpectrogram)
                     .toggleStyle(.checkbox)
             }
 
@@ -221,19 +290,43 @@ struct ContentView: View {
                             manualHalfRange: vm.manualHalfRange
                         )
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                        if vm.showSpectrogram {
+                            spectrogramDragHandle(maxHeight: max(100, geo.size.height - clampedMapH - 120))
+                            SpectrogramView(
+                                spectrogram: vm.spectrogram,
+                                timeWindow: vm.timeWindow.rawValue,
+                                fftSize: $vm.spectrogramFFTSize
+                            )
+                            .frame(height: min(max(80, vm.spectrogramHeight), max(100, geo.size.height - clampedMapH - 120)))
+                        }
                     }
                 }
             } else {
-                SeismogramCanvasView(
-                    samples: vm.visibleSamples,
-                    stats: vm.stats,
-                    triggerEvents: vm.triggerEvents,
-                    timeWindow: vm.timeWindow.rawValue,
-                    demean: vm.demean,
-                    autoScale: vm.autoScale,
-                    manualHalfRange: vm.manualHalfRange
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                GeometryReader { geo in
+                    VStack(spacing: 0) {
+                        SeismogramCanvasView(
+                            samples: vm.visibleSamples,
+                            stats: vm.stats,
+                            triggerEvents: vm.triggerEvents,
+                            timeWindow: vm.timeWindow.rawValue,
+                            demean: vm.demean,
+                            autoScale: vm.autoScale,
+                            manualHalfRange: vm.manualHalfRange
+                        )
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                        if vm.showSpectrogram {
+                            spectrogramDragHandle(maxHeight: max(100, geo.size.height - 140))
+                            SpectrogramView(
+                                spectrogram: vm.spectrogram,
+                                timeWindow: vm.timeWindow.rawValue,
+                                fftSize: $vm.spectrogramFFTSize
+                            )
+                            .frame(height: min(max(80, vm.spectrogramHeight), max(100, geo.size.height - 140)))
+                        }
+                    }
+                }
             }
 
             // Compact Log Footer
@@ -254,6 +347,32 @@ struct ContentView: View {
             }
         }
         .padding(14)
+    }
+
+    @ViewBuilder
+    private func spectrogramDragHandle(maxHeight: CGFloat) -> some View {
+        ZStack {
+            Color.clear
+                .frame(height: 10)
+            Capsule()
+                .fill(Color.secondary.opacity(0.45))
+                .frame(width: 44, height: 4)
+        }
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            if hovering {
+                NSCursor.resizeUpDown.push()
+            } else {
+                NSCursor.pop()
+            }
+        }
+        .gesture(
+            DragGesture(minimumDistance: 1)
+                .onChanged { value in
+                    let next = vm.spectrogramHeight - value.translation.height
+                    vm.spectrogramHeight = min(max(80, next), maxHeight)
+                }
+        )
     }
 
     private var statusColor: Color {
@@ -323,5 +442,19 @@ struct ContentView: View {
         f.dateFormat = "HH:mm:ss"
         f.timeZone = TimeZone(secondsFromGMT: 0)
         return f.string(from: date) + "Z"
+    }
+
+    private func formatShortTime(_ date: Date) -> String {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm"
+        f.timeZone = TimeZone(secondsFromGMT: 0)
+        return f.string(from: date) + "Z"
+    }
+
+    private func magnitudeColor(_ mag: Double) -> Color {
+        if mag >= 5.0 { return .red }
+        if mag >= 3.5 { return .orange }
+        if mag >= 2.0 { return .yellow }
+        return .cyan
     }
 }

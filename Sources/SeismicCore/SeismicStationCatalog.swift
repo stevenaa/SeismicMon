@@ -86,76 +86,89 @@ public enum SeismicStationCatalog {
         SeismicStation(network: "IU", station: "SBA", name: "Scott Base, Antarctica", latitude: -77.8492, longitude: 166.7572)
     ]
 
-    /// Fetches active stations (including California CI/BK/NC and global IU/US/II/CU) with exact NSLC and site names from EarthScope FDSN.
+    /// Fetches active stations from EarthScope FDSN and intersects with live SeedLink `INFO STREAMS`
+    /// so every station on the map has a verified, currently-streaming NSLC channel.
     public static func fetchEarthScopeStations() async throws -> [SeismicStation] {
-        let channelURLString = "https://service.earthscope.org/fdsnws/station/1/query?net=IU,US,II,CU,CI,BK,NC,UW,NN&channel=BHZ,HHZ&level=channel&format=text&endafter=2025-01-01"
-        let stationURLString = "https://service.earthscope.org/fdsnws/station/1/query?net=IU,US,II,CU,CI,BK,NC,UW,NN&level=station&format=text&endafter=2025-01-01"
-        guard let channelURL = URL(string: channelURLString),
-              let stationURL = URL(string: stationURLString) else { return builtInStations }
+        let stationURLString = "https://service.earthscope.org/fdsnws/station/1/query?net=IU,US,II,CU,CI,BK,NC,UW,NN,AK,TA&level=station&format=text&endafter=2025-01-01"
+        guard let stationURL = URL(string: stationURLString) else { return builtInStations }
 
-        var chanReq = URLRequest(url: channelURL, timeoutInterval: 20)
-        chanReq.setValue("SeismicMon/1.0", forHTTPHeaderField: "User-Agent")
         var staReq = URLRequest(url: stationURL, timeoutInterval: 20)
         staReq.setValue("SeismicMon/1.0", forHTTPHeaderField: "User-Agent")
 
-        async let chanFetch = URLSession.shared.data(for: chanReq)
+        async let liveStreamsTask = try? SeedLinkClient.fetchLiveStreams(
+            host: SeedLinkEndpoint.earthScope.host,
+            port: SeedLinkEndpoint.earthScope.port
+        )
         async let staFetch = URLSession.shared.data(for: staReq)
-        let ((chanData, chanResp), (staData, staResp)) = try await (chanFetch, staFetch)
 
-        guard let http = chanResp as? HTTPURLResponse, (200...299).contains(http.statusCode),
-              let chanText = String(data: chanData, encoding: .utf8) else {
+        let (liveStreams, (staData, staResp)) = try await (liveStreamsTask, staFetch)
+
+        guard let sHttp = staResp as? HTTPURLResponse, (200...299).contains(sHttp.statusCode),
+              let staText = String(data: staData, encoding: .utf8) else {
             return builtInStations
         }
 
-        // Map NET.STA -> SiteName from level=station
-        var siteNames: [String: String] = [:]
-        if let sHttp = staResp as? HTTPURLResponse, (200...299).contains(sHttp.statusCode),
-           let staText = String(data: staData, encoding: .utf8) {
-            for line in staText.split(whereSeparator: \.isNewline) {
-                if line.hasPrefix("#") { continue }
-                let cols = line.split(separator: "|", omittingEmptySubsequences: false)
-                guard cols.count >= 6 else { continue }
-                let net = String(cols[0]).trimmingCharacters(in: .whitespaces)
-                let sta = String(cols[1]).trimmingCharacters(in: .whitespaces)
-                let site = String(cols[5]).trimmingCharacters(in: .whitespaces)
-                if !site.isEmpty {
-                    siteNames["\(net).\(sta)"] = site
-                }
-            }
-        }
-
-        var byStationKey: [String: SeismicStation] = [:]
-        for line in chanText.split(whereSeparator: \.isNewline) {
+        // Parse NET.STA -> (lat, lon, siteName)
+        var stationCoords: [String: (lat: Double, lon: Double, site: String)] = [:]
+        for line in staText.split(whereSeparator: \.isNewline) {
             if line.hasPrefix("#") { continue }
             let cols = line.split(separator: "|", omittingEmptySubsequences: false)
             guard cols.count >= 6 else { continue }
             let net = String(cols[0]).trimmingCharacters(in: .whitespaces)
             let sta = String(cols[1]).trimmingCharacters(in: .whitespaces)
-            let loc = String(cols[2]).trimmingCharacters(in: .whitespaces)
-            let chan = String(cols[3]).trimmingCharacters(in: .whitespaces)
-            guard let lat = Double(cols[4].trimmingCharacters(in: .whitespaces)),
-                  let lon = Double(cols[5].trimmingCharacters(in: .whitespaces)) else { continue }
+            guard let lat = Double(cols[2].trimmingCharacters(in: .whitespaces)),
+                  let lon = Double(cols[3].trimmingCharacters(in: .whitespaces)) else { continue }
+            let site = String(cols[5]).trimmingCharacters(in: .whitespaces)
+            stationCoords["\(net).\(sta)"] = (lat, lon, site.isEmpty ? "\(net).\(sta)" : site)
+        }
 
-            let key = "\(net).\(sta)"
-            let siteName = siteNames[key] ?? "\(net).\(sta)"
-            let candidate = SeismicStation(
-                network: net,
-                station: sta,
-                location: loc,
-                channel: chan,
-                name: siteName,
-                latitude: lat,
-                longitude: lon,
-                endpoint: .earthScope
-            )
+        var byStationKey: [String: SeismicStation] = [:]
 
-            // Prefer BHZ over HHZ for consistent SeedLink availability
-            if let existing = byStationKey[key] {
-                if existing.channel != "BHZ" && candidate.channel == "BHZ" {
+        if let liveStreams, !liveStreams.isEmpty {
+            // Intersect live SeedLink streams with FDSN coordinates; prefer vertical Z channels (HHZ, BHZ, EHZ)
+            let priorityOrder = ["HHZ", "BHZ", "EHZ", "SHZ", "LHZ"]
+            for stream in liveStreams where stream.channel.hasSuffix("Z") {
+                let key = "\(stream.network).\(stream.station)"
+                guard let info = stationCoords[key] else { continue }
+
+                let candidate = SeismicStation(
+                    network: stream.network,
+                    station: stream.station,
+                    location: stream.location,
+                    channel: stream.channel,
+                    name: info.site,
+                    latitude: info.lat,
+                    longitude: info.lon,
+                    endpoint: .earthScope
+                )
+
+                if let existing = byStationKey[key] {
+                    let existingRank = priorityOrder.firstIndex(of: existing.channel) ?? 99
+                    let candRank = priorityOrder.firstIndex(of: candidate.channel) ?? 99
+                    if candRank < existingRank {
+                        byStationKey[key] = candidate
+                    }
+                } else {
                     byStationKey[key] = candidate
                 }
-            } else {
-                byStationKey[key] = candidate
+            }
+        }
+
+        // Fallback if INFO STREAMS returned empty
+        if byStationKey.isEmpty {
+            for (key, info) in stationCoords {
+                let parts = key.split(separator: ".")
+                guard parts.count == 2 else { continue }
+                byStationKey[key] = SeismicStation(
+                    network: String(parts[0]),
+                    station: String(parts[1]),
+                    location: "00",
+                    channel: "BHZ",
+                    name: info.site,
+                    latitude: info.lat,
+                    longitude: info.lon,
+                    endpoint: .earthScope
+                )
             }
         }
 
