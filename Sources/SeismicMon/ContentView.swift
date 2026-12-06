@@ -258,6 +258,49 @@ struct ContentView: View {
                     .toggleStyle(.checkbox)
             }
 
+            if let alertQuake = vm.activeEarthquakeAlert {
+                HStack(spacing: 10) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.red)
+                        .font(.title3)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(String(format: "MAJOR EARTHQUAKE ALERT · M%.1f", alertQuake.magnitude))
+                            .font(.caption.bold())
+                            .foregroundStyle(.red)
+                        Text("\(alertQuake.place) · \(formatShortTime(alertQuake.time)) · \(String(format: "%.1f km deep", alertQuake.depthKm))")
+                            .font(.caption)
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                    }
+
+                    Spacer()
+
+                    Button("Focus on Map") {
+                        vm.focusEarthquake(alertQuake)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .tint(.red)
+
+                    Button {
+                        vm.dismissEarthquakeAlert()
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Dismiss alert")
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(Color.red.opacity(0.16), in: RoundedRectangle(cornerRadius: 8))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8)
+                        .stroke(Color.red.opacity(0.45), lineWidth: 1)
+                )
+            }
+
             // Metrics strip
             HStack(spacing: 10) {
                 metricCard("Latest", value: formatMetric(vm.stats.latestValue), unit: "cts")

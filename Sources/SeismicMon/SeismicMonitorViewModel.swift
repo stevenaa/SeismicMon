@@ -247,9 +247,11 @@ public final class SeismicMonitorViewModel {
     }
     public private(set) var earthquakesVersion: Int = 0
     public var selectedEarthquake: USGSEarthquake?
+    public var activeEarthquakeAlert: USGSEarthquake?
     public private(set) var isLoadingEarthquakes: Bool = false
     public private(set) var lastEarthquakeUpdate: Date?
     public private(set) var earthquakeFeedError: String?
+    private var alertedEarthquakeIDs: Set<String> = []
     private var isRestoringState = false
 
     private enum StateKeys {
@@ -675,11 +677,34 @@ public final class SeismicMonitorViewModel {
                 self.recentEarthquakes = merged
                 self.earthquakesVersion &+= 1
                 self.lastEarthquakeUpdate = Date()
+                self.checkForMajorEarthquakeAlert(in: merged)
             } catch {
                 self.earthquakeFeedError = error.localizedDescription
                 self.appendLog("USGS feed error: \(error.localizedDescription)")
             }
             self.isLoadingEarthquakes = false
+        }
+    }
+
+    public func dismissEarthquakeAlert() {
+        activeEarthquakeAlert = nil
+    }
+
+    private func checkForMajorEarthquakeAlert(in quakes: [USGSEarthquake]) {
+        let newMajor = quakes.filter { $0.magnitude > 5.0 && !alertedEarthquakeIDs.contains($0.id) }
+        guard !newMajor.isEmpty else { return }
+        for q in newMajor {
+            alertedEarthquakeIDs.insert(q.id)
+        }
+        if let newest = newMajor.first {
+            activeEarthquakeAlert = newest
+            appendLog(String(format: "EARTHQUAKE ALERT: M%.1f — %@", newest.magnitude, newest.place))
+            if let sound = NSSound(named: NSSound.Name("Glass")) ?? NSSound(named: NSSound.Name("Ping")) {
+                sound.play()
+            } else {
+                NSSound.beep()
+            }
+            NSApp?.requestUserAttention(.informationalRequest)
         }
     }
 
