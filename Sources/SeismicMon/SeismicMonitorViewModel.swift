@@ -152,6 +152,7 @@ public final class SeismicMonitorViewModel {
     public var showSpectrogram: Bool = true { didSet { saveState(); refreshVisibleState() } }
     public var spectrogramFFTSize: SpectrogramFFTSizeOption = .fft128 { didSet { saveState(); refreshVisibleState() } }
     public var spectrogramAutoScale: Bool = true { didSet { saveState(); refreshVisibleState() } }
+    public var spectrogramSensitivity: Double = 0.0 { didSet { saveState(); refreshVisibleState() } }
     public var spectrogramHeight: CGFloat = 140 { didSet { saveState() } }
     public var showFaultLines: Bool = true { didSet { saveState() } }
     public var showPlateBoundaries: Bool = true { didSet { saveState() } }
@@ -161,7 +162,6 @@ public final class SeismicMonitorViewModel {
     // Display configuration
     public var appTheme: AppThemeOption = .dark { didSet { saveState(); applyAppAppearance() } }
     public var timeWindow: TimeWindowOption = .fiveMinutes { didSet { saveState() } }
-    public var waveformSpeed: WaveformSpeedOption = .realTime { didSet { saveState() } }
     public var demean: Bool = true { didSet { saveState() } }
     public var autoScale: Bool = true { didSet { saveState() } }
     public var manualHalfRange: Double = 2000 { didSet { saveState() } }
@@ -193,6 +193,7 @@ public final class SeismicMonitorViewModel {
     public private(set) var cpuUsagePercent: Double = 0
     public private(set) var memoryUsageMB: Double = 0
     public private(set) var recentEarthquakes: [USGSEarthquake] = []
+    public var selectedEarthquake: USGSEarthquake?
     public private(set) var isLoadingEarthquakes: Bool = false
     public private(set) var lastEarthquakeUpdate: Date?
     public private(set) var earthquakeFeedError: String?
@@ -215,6 +216,7 @@ public final class SeismicMonitorViewModel {
         static let showSpectrogram = "seismicmon.showSpectrogram"
         static let spectrogramFFTSize = "seismicmon.spectrogramFFTSize"
         static let spectrogramAutoScale = "seismicmon.spectrogramAutoScale"
+        static let spectrogramSensitivity = "seismicmon.spectrogramSensitivity"
         static let spectrogramHeight = "seismicmon.spectrogramHeight"
         static let showFaultLines = "seismicmon.showFaultLines"
         static let showPlateBoundaries = "seismicmon.showPlateBoundaries"
@@ -222,7 +224,6 @@ public final class SeismicMonitorViewModel {
         static let mapHeight = "seismicmon.mapHeight"
         static let appTheme = "seismicmon.appTheme"
         static let timeWindow = "seismicmon.timeWindow"
-        static let waveformSpeed = "seismicmon.waveformSpeed"
         static let demean = "seismicmon.demean"
         static let autoScale = "seismicmon.autoScale"
         static let manualHalfRange = "seismicmon.manualHalfRange"
@@ -267,6 +268,7 @@ public final class SeismicMonitorViewModel {
         defaults.set(showSpectrogram, forKey: StateKeys.showSpectrogram)
         defaults.set(spectrogramFFTSize.rawValue, forKey: StateKeys.spectrogramFFTSize)
         defaults.set(spectrogramAutoScale, forKey: StateKeys.spectrogramAutoScale)
+        defaults.set(spectrogramSensitivity, forKey: StateKeys.spectrogramSensitivity)
         defaults.set(Double(spectrogramHeight), forKey: StateKeys.spectrogramHeight)
         defaults.set(showFaultLines, forKey: StateKeys.showFaultLines)
         defaults.set(showPlateBoundaries, forKey: StateKeys.showPlateBoundaries)
@@ -274,7 +276,6 @@ public final class SeismicMonitorViewModel {
         defaults.set(Double(mapHeight), forKey: StateKeys.mapHeight)
         defaults.set(appTheme.rawValue, forKey: StateKeys.appTheme)
         defaults.set(timeWindow.rawValue, forKey: StateKeys.timeWindow)
-        defaults.set(waveformSpeed.rawValue, forKey: StateKeys.waveformSpeed)
         defaults.set(demean, forKey: StateKeys.demean)
         defaults.set(autoScale, forKey: StateKeys.autoScale)
         defaults.set(manualHalfRange, forKey: StateKeys.manualHalfRange)
@@ -326,6 +327,9 @@ public final class SeismicMonitorViewModel {
         if defaults.object(forKey: StateKeys.spectrogramAutoScale) != nil {
             spectrogramAutoScale = defaults.bool(forKey: StateKeys.spectrogramAutoScale)
         }
+        if defaults.object(forKey: StateKeys.spectrogramSensitivity) != nil {
+            spectrogramSensitivity = defaults.double(forKey: StateKeys.spectrogramSensitivity)
+        }
         let savedSpecH = defaults.double(forKey: StateKeys.spectrogramHeight)
         if savedSpecH >= 80 {
             spectrogramHeight = CGFloat(savedSpecH)
@@ -350,12 +354,6 @@ public final class SeismicMonitorViewModel {
         let savedWin = defaults.double(forKey: StateKeys.timeWindow)
         if let winOpt = TimeWindowOption(rawValue: savedWin) {
             timeWindow = winOpt
-        }
-        if defaults.object(forKey: StateKeys.waveformSpeed) != nil {
-            let savedSpeed = defaults.double(forKey: StateKeys.waveformSpeed)
-            if let speedOpt = WaveformSpeedOption(rawValue: savedSpeed) {
-                waveformSpeed = speedOpt
-            }
         }
         if defaults.object(forKey: StateKeys.demean) != nil {
             demean = defaults.bool(forKey: StateKeys.demean)
@@ -390,6 +388,13 @@ public final class SeismicMonitorViewModel {
     public func selectStationByID(_ id: String?) {
         guard let id, let match = stations.first(where: { $0.id == id }) else { return }
         selectStation(match)
+    }
+
+    public func focusEarthquake(_ quake: USGSEarthquake) {
+        selectedEarthquake = quake
+        if !showStationMap {
+            showStationMap = true
+        }
     }
 
     public func refreshStationCatalog() {
@@ -666,11 +671,11 @@ public final class SeismicMonitorViewModel {
             while !Task.isCancelled {
                 guard let self else { break }
                 let win = self.timeWindow.rawValue
-                let spd = self.waveformSpeed.rawValue
                 let wantSpec = self.showSpectrogram
                 let fftSize = self.spectrogramFFTSize.rawValue
                 let specAuto = self.spectrogramAutoScale
-                if let snap = await self.pipeline.tickPlayout(speedMultiplier: spd, windowSeconds: win, includeSpectrogram: wantSpec, spectrogramFFTSize: fftSize, spectrogramAutoScale: specAuto) {
+                let specSens = self.spectrogramSensitivity
+                if let snap = await self.pipeline.tickPlayout(speedMultiplier: 1.0, windowSeconds: win, includeSpectrogram: wantSpec, spectrogramFFTSize: fftSize, spectrogramAutoScale: specAuto, spectrogramSensitivity: specSens) {
                     self.applySnapshot(snap)
                 }
                 try? await Task.sleep(nanoseconds: tickNs)
@@ -683,8 +688,9 @@ public final class SeismicMonitorViewModel {
         let wantSpec = showSpectrogram
         let fftSize = spectrogramFFTSize.rawValue
         let specAuto = spectrogramAutoScale
+        let specSens = spectrogramSensitivity
         Task {
-            let snap = await pipeline.snapshot(windowSeconds: win, includeSpectrogram: wantSpec, spectrogramFFTSize: fftSize, spectrogramAutoScale: specAuto)
+            let snap = await pipeline.snapshot(windowSeconds: win, includeSpectrogram: wantSpec, spectrogramFFTSize: fftSize, spectrogramAutoScale: specAuto, spectrogramSensitivity: specSens)
             self.applySnapshot(snap)
         }
     }

@@ -8,38 +8,43 @@ struct SpectrogramView: View {
     let timeWindow: TimeInterval
     @Binding var fftSize: SpectrogramFFTSizeOption
     @Binding var autoScale: Bool
+    @Binding var sensitivity: Double
 
     private let leftPad: CGFloat = 68
     private let rightPad: CGFloat = 16
     private let topPad: CGFloat = 10
     private let bottomPad: CGFloat = 22
+    private let displayMaxHz: Double = 50.0
 
     var body: some View {
         GeometryReader { geo in
             ZStack {
                 Color(red: 0.04, green: 0.055, blue: 0.08)
 
+                let plotW = max(10, geo.size.width - leftPad - rightPad)
+                let plotH = max(10, geo.size.height - topPad - bottomPad)
+                let nyquist = spectrogram.nyquistHz
+
                 if let cgImage = makeSpectrogramImage() {
-                    let plotW = max(10, geo.size.width - leftPad - rightPad)
-                    let plotH = max(10, geo.size.height - topPad - bottomPad)
+                    let visibleRatio = min(1.0, max(0.05, nyquist / displayMaxHz))
+                    let imageH = plotH * CGFloat(visibleRatio)
+                    let bottomY = topPad + plotH
 
                     Image(decorative: cgImage, scale: 1.0)
                         .resizable()
                         .interpolation(.none)
-                        .frame(width: plotW, height: plotH)
-                        .position(x: leftPad + plotW / 2, y: topPad + plotH / 2)
+                        .frame(width: plotW, height: imageH)
+                        .position(x: leftPad + plotW / 2, y: bottomY - imageH / 2)
                 } else {
                     Text("Collecting samples for spectrogram...")
                         .font(.caption)
                         .foregroundStyle(Color.white.opacity(0.6))
                 }
 
-                // Frequency Y-axis labels
-                let plotH = max(10, geo.size.height - topPad - bottomPad)
-                let nyquist = spectrogram.nyquistHz
+                // Frequency Y-axis labels (0 to 50 Hz)
                 ForEach([1.0, 0.5, 0.0], id: \.self) { frac in
                     let y = topPad + CGFloat(1.0 - frac) * plotH
-                    Text(String(format: "%.0f Hz", nyquist * frac))
+                    Text(String(format: "%.0f Hz", displayMaxHz * frac))
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundStyle(Color.white.opacity(0.65))
                         .frame(width: leftPad - 8, alignment: .trailing)
@@ -50,7 +55,7 @@ struct SpectrogramView: View {
                 VStack {
                     HStack(spacing: 8) {
                         Spacer()
-                        Text("SPECTROGRAM (0–\(Int(nyquist)) Hz)")
+                        Text("SPECTROGRAM (0–\(Int(displayMaxHz)) Hz)")
                             .font(.system(size: 9, weight: .semibold, design: .monospaced))
                             .foregroundStyle(Color.white.opacity(0.75))
 
@@ -59,6 +64,16 @@ struct SpectrogramView: View {
                             .controlSize(.mini)
                             .foregroundStyle(Color.white.opacity(0.85))
                             .help("Auto-scale spectrogram dB contrast (15th–99th percentile)")
+
+                        HStack(spacing: 4) {
+                            Text("Sens")
+                                .font(.system(size: 9, design: .monospaced))
+                                .foregroundStyle(Color.white.opacity(0.75))
+                            Slider(value: $sensitivity, in: -25...25, step: 1)
+                                .controlSize(.mini)
+                                .frame(width: 74)
+                        }
+                        .help("Spectrogram sensitivity (\(Int(sensitivity)) dB)")
 
                         Picker("FFT", selection: $fftSize) {
                             ForEach(SpectrogramFFTSizeOption.allCases) { opt in

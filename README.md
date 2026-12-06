@@ -9,11 +9,11 @@ A native macOS SwiftUI + Metal application for monitoring real-time online seism
   - Full miniSEED 2.4 parser supporting **Steim-1**, **Steim-2**, Int16, Int32, Float32, and Float64 encodings, plus Blockette 1000/1001.
 - **Metal GPU Waveform Renderer & Real-Time Spectrogram**
   - Hardware-accelerated `MTKView` (`Metal` / `MetalKit`) rendering with runtime-compiled MSL shaders, reusable `MTLBuffer`, gridlines, UTC timestamps, STA/LTA trigger markers, and hover sample inspection.
-  - Background `SeismicPipelineActor` handles sample buffering, min/max decimation, RMS/peak-to-peak stats, and adaptive real-time playout pacing (`0.5×`, `1× (Drum)`, `2×`, `4×`, `Instant`).
-  - Time-aligned `Accelerate` (`vDSP`) STFT spectrogram with configurable FFT window size (`64`, `128`, `256`, `512`, `1024 pt`), **Auto** percentile contrast scaling (or fixed dB), and resizable panel height.
+  - Background `SeismicPipelineActor` handles sample buffering, min/max decimation, RMS/peak-to-peak stats, and steady `1×` real-time drum-recorder playout pacing.
+  - Time-aligned `Accelerate` (`vDSP`) `0–50 Hz` STFT spectrogram with configurable FFT window size (`64`, `128`, `256`, `512`, `1024 pt`), **Auto** percentile contrast scaling, **Sensitivity** slider (`-25` to `+25 dB`), and resizable panel height.
 - **Automatic STA/LTA & USGS 24-Hour Earthquakes**
   - Recursive STA (~1s) / LTA (~30s) trigger detection (`3.5×` trigger, `1.8×` detrigger) with live trigger log and visual trace highlighting.
-  - Live **USGS Earthquakes (24H)** feed (`all_day.geojson`, uncached) auto-refreshing every 60 seconds in the sidebar with magnitude badges, depth, UTC time, and click-to-open event details.
+  - Live **USGS Earthquakes (24H)** feed (`all_day.geojson`, uncached) auto-refreshing every 60 seconds in the sidebar with magnitude badges, depth, and UTC time; clicking an event centers the map on its epicenter.
 - **Interactive Station Map (`MapKit`) & SQLite Cache**
   - **Load All Live Stations** intersects EarthScope FDSNWS coordinates with live SeedLink `INFO STREAMS` discovery and persists them in a local SQLite database (`~/Library/Application Support/SeismicMon/stations.sqlite`); subsequent launches load locally without connecting to the SeedLink server until you select a station or connect (`⌘R`).
   - Lightweight layer-backed station markers with high-contrast labels, zoom controls (`+`, `-`, Reset World), Fast Vector / Satellite map toggle, **Faults** overlay, **Plates** (tectonic plate boundaries) overlay, live search filter, and sortable station list (Network, Station, State/Region, Country, Name, Latitude, Longitude).

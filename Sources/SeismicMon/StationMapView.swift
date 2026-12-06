@@ -16,6 +16,19 @@ final class StationAnnotation: NSObject, MKAnnotation {
     }
 }
 
+final class EarthquakeAnnotation: NSObject, MKAnnotation {
+    let quake: USGSEarthquake
+    dynamic var coordinate: CLLocationCoordinate2D
+    var title: String? { String(format: "M%.1f Earthquake", quake.magnitude) }
+    var subtitle: String? { quake.place }
+
+    init(quake: USGSEarthquake) {
+        self.quake = quake
+        self.coordinate = CLLocationCoordinate2D(latitude: quake.latitude, longitude: quake.longitude)
+        super.init()
+    }
+}
+
 final class FaultPolyline: MKPolyline {
     var faultName: String = ""
     var isPlateBoundary: Bool = false
@@ -25,6 +38,7 @@ private struct NativeStationMKMapView: NSViewRepresentable {
     let stations: [SeismicStation]
     let stationsVersion: Int
     let selectedID: String?
+    let selectedEarthquake: USGSEarthquake?
     let useSatellite: Bool
     let showFaultLines: Bool
     let showPlateBoundaries: Bool
@@ -100,6 +114,24 @@ private struct NativeStationMKMapView: NSViewRepresentable {
             }
         }
 
+        if coord.lastEarthquakeID != selectedEarthquake?.id {
+            coord.lastEarthquakeID = selectedEarthquake?.id
+            if let existing = coord.earthquakeAnnotation {
+                nsView.removeAnnotation(existing)
+                coord.earthquakeAnnotation = nil
+            }
+            if let quake = selectedEarthquake {
+                let ann = EarthquakeAnnotation(quake: quake)
+                coord.earthquakeAnnotation = ann
+                nsView.addAnnotation(ann)
+                let region = MKCoordinateRegion(
+                    center: ann.coordinate,
+                    span: MKCoordinateSpan(latitudeDelta: 8.0, longitudeDelta: 8.0)
+                )
+                nsView.setRegion(region, animated: true)
+            }
+        }
+
         if let cmd = zoomCommand {
             applyZoom(cmd, to: nsView)
             DispatchQueue.main.async {
@@ -131,6 +163,8 @@ private struct NativeStationMKMapView: NSViewRepresentable {
         var onSelect: (SeismicStation) -> Void
         var selectedID: String?
         var lastStationsVersion: Int = -1
+        var lastEarthquakeID: String?
+        var earthquakeAnnotation: EarthquakeAnnotation?
         var lastShowFaultLines: Bool?
         var lastShowPlateBoundaries: Bool?
         var annotationsByID: [String: StationAnnotation] = [:]
@@ -140,6 +174,24 @@ private struct NativeStationMKMapView: NSViewRepresentable {
         }
 
         func mapView(_ mapView: MKMapView, viewFor annotation: any MKAnnotation) -> MKAnnotationView? {
+            if let quakeAnn = annotation as? EarthquakeAnnotation {
+                let reuseID = "EarthquakePin"
+                let view = mapView.dequeueReusableAnnotationView(withIdentifier: reuseID)
+                    ?? MKAnnotationView(annotation: quakeAnn, reuseIdentifier: reuseID)
+                view.annotation = quakeAnn
+                view.canShowCallout = true
+                view.wantsLayer = true
+                let size: CGFloat = 18
+                view.frame = CGRect(x: 0, y: 0, width: size, height: size)
+                view.layer?.sublayers?.forEach { $0.removeFromSuperlayer() }
+                view.layer?.cornerRadius = size * 0.5
+                view.layer?.backgroundColor = NSColor.systemRed.withAlphaComponent(0.85).cgColor
+                view.layer?.borderColor = NSColor.white.cgColor
+                view.layer?.borderWidth = 2.5
+                view.zPriority = .max
+                return view
+            }
+
             guard let stAnn = annotation as? StationAnnotation else { return nil }
             let reuseID = "StationDot"
             let view = mapView.dequeueReusableAnnotationView(withIdentifier: reuseID)
@@ -238,6 +290,7 @@ struct StationMapView: View {
                     stations: displayed,
                     stationsVersion: vm.displayedStationsVersion,
                     selectedID: vm.selectedStationID,
+                    selectedEarthquake: vm.selectedEarthquake,
                     useSatellite: vm.useSatelliteMap,
                     showFaultLines: vm.showFaultLines,
                     showPlateBoundaries: vm.showPlateBoundaries,

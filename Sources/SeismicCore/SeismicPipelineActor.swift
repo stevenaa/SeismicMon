@@ -62,6 +62,7 @@ public actor SeismicPipelineActor {
     private var cachedSpectrogramWindow: TimeInterval = 0
     private var cachedSpectrogramFFT: Int = 0
     private var cachedSpectrogramAutoScale: Bool = true
+    private var cachedSpectrogramSensitivity: Double = 0.0
 
     public init() {}
 
@@ -102,6 +103,7 @@ public actor SeismicPipelineActor {
         includeSpectrogram: Bool = false,
         spectrogramFFTSize: Int = 128,
         spectrogramAutoScale: Bool = true,
+        spectrogramSensitivity: Double = 0.0,
         maxDisplayPoints: Int = 2048
     ) -> WaveformSnapshot? {
         let now = ContinuousClock.now
@@ -164,6 +166,7 @@ public actor SeismicPipelineActor {
             includeSpectrogram: includeSpectrogram,
             spectrogramFFTSize: spectrogramFFTSize,
             spectrogramAutoScale: spectrogramAutoScale,
+            spectrogramSensitivity: spectrogramSensitivity,
             maxDisplayPoints: maxDisplayPoints
         )
     }
@@ -173,6 +176,7 @@ public actor SeismicPipelineActor {
         includeSpectrogram: Bool = false,
         spectrogramFFTSize: Int = 128,
         spectrogramAutoScale: Bool = true,
+        spectrogramSensitivity: Double = 0.0,
         maxDisplayPoints: Int = 2048
     ) -> WaveformSnapshot {
         let raw = buffer.samplesSlice(inWindow: windowSeconds)
@@ -220,7 +224,8 @@ public actor SeismicPipelineActor {
             let configChanged = (
                 cachedSpectrogramWindow != windowSeconds ||
                 cachedSpectrogramFFT != spectrogramFFTSize ||
-                cachedSpectrogramAutoScale != spectrogramAutoScale
+                cachedSpectrogramAutoScale != spectrogramAutoScale ||
+                cachedSpectrogramSensitivity != spectrogramSensitivity
             )
             if configChanged || (now - lastSpectrogramCompute >= .milliseconds(250)) {
                 spec = computeSpectrogram(
@@ -228,12 +233,14 @@ public actor SeismicPipelineActor {
                     windowSeconds: windowSeconds,
                     sampleRate: sampleRate,
                     fftSize: spectrogramFFTSize,
-                    autoScale: spectrogramAutoScale
+                    autoScale: spectrogramAutoScale,
+                    sensitivityDB: spectrogramSensitivity
                 )
                 cachedSpectrogram = spec
                 cachedSpectrogramWindow = windowSeconds
                 cachedSpectrogramFFT = spectrogramFFTSize
                 cachedSpectrogramAutoScale = spectrogramAutoScale
+                cachedSpectrogramSensitivity = spectrogramSensitivity
                 lastSpectrogramCompute = now
             } else {
                 spec = cachedSpectrogram
@@ -259,7 +266,8 @@ public actor SeismicPipelineActor {
         windowSeconds: TimeInterval,
         sampleRate: Double,
         fftSize requestedFFT: Int,
-        autoScale: Bool
+        autoScale: Bool,
+        sensitivityDB: Double
     ) -> SpectrogramData {
         let fftSize = [64, 128, 256, 512, 1024].contains(requestedFFT) ? requestedFFT : 128
         let halfSize = fftSize / 2
@@ -349,17 +357,19 @@ public actor SeismicPipelineActor {
 
         guard !allDBValues.isEmpty else { return .empty }
 
+        let sens = Float(sensitivityDB)
         let floorDB: Float
         let ceilDB: Float
         if autoScale {
             allDBValues.sort()
             let loIdx = min(allDBValues.count - 1, max(0, Int(Double(allDBValues.count) * 0.15)))
             let hiIdx = min(allDBValues.count - 1, max(0, Int(Double(allDBValues.count) * 0.99)))
-            floorDB = allDBValues[loIdx]
-            ceilDB = max(floorDB + 18.0, allDBValues[hiIdx])
+            // Positive sensitivity shifts floor/ceiling down so weaker signals become brighter
+            floorDB = allDBValues[loIdx] - sens
+            ceilDB = max(floorDB + 14.0, allDBValues[hiIdx] - sens * 0.6)
         } else {
-            floorDB = 10.0
-            ceilDB = 75.0
+            floorDB = 10.0 - sens
+            ceilDB = 75.0 - sens
         }
 
         let span = max(12.0, ceilDB - floorDB)

@@ -137,10 +137,9 @@ struct ContentView: View {
                             .foregroundStyle(.tertiary)
                     } else {
                         ForEach(vm.recentEarthquakes.prefix(15)) { quake in
+                            let isSelected = (vm.selectedEarthquake?.id == quake.id)
                             Button {
-                                if let url = quake.url {
-                                    NSWorkspace.shared.open(url)
-                                }
+                                vm.focusEarthquake(quake)
                             } label: {
                                 HStack(alignment: .top, spacing: 6) {
                                     Text(String(format: "M%.1f", quake.magnitude))
@@ -161,10 +160,16 @@ struct ContentView: View {
                                     }
                                     Spacer(minLength: 0)
                                 }
+                                .padding(.vertical, 2)
+                                .padding(.horizontal, 4)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 5)
+                                        .fill(isSelected ? Color.red.opacity(0.14) : Color.clear)
+                                )
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            .help("Open USGS event details in browser")
+                            .help("Center map on earthquake epicenter")
                         }
                     }
                 }
@@ -207,14 +212,6 @@ struct ContentView: View {
                 }
                 .pickerStyle(.segmented)
                 .frame(width: 210)
-
-                Picker("Speed", selection: $vm.waveformSpeed) {
-                    ForEach(WaveformSpeedOption.allCases) { opt in
-                        Text(opt.label).tag(opt)
-                    }
-                }
-                .frame(width: 175)
-                .help("Waveform drawing speed")
 
                 Toggle("Demean", isOn: $vm.demean)
                     .toggleStyle(.checkbox)
@@ -305,7 +302,8 @@ struct ContentView: View {
                                 spectrogram: vm.spectrogram,
                                 timeWindow: vm.timeWindow.rawValue,
                                 fftSize: $vm.spectrogramFFTSize,
-                                autoScale: $vm.spectrogramAutoScale
+                                autoScale: $vm.spectrogramAutoScale,
+                                sensitivity: $vm.spectrogramSensitivity
                             )
                             .frame(height: min(max(80, vm.spectrogramHeight), max(100, geo.size.height - clampedMapH - 120)))
                         }
@@ -331,7 +329,8 @@ struct ContentView: View {
                                 spectrogram: vm.spectrogram,
                                 timeWindow: vm.timeWindow.rawValue,
                                 fftSize: $vm.spectrogramFFTSize,
-                                autoScale: $vm.spectrogramAutoScale
+                                autoScale: $vm.spectrogramAutoScale,
+                                sensitivity: $vm.spectrogramSensitivity
                             )
                             .frame(height: min(max(80, vm.spectrogramHeight), max(100, geo.size.height - 140)))
                         }
