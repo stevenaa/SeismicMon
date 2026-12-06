@@ -236,8 +236,6 @@ public final class SeismicMonitorViewModel {
         if !cachedStations.isEmpty {
             self.stations = cachedStations
             appendLog("Loaded \(cachedStations.count) stations from local database.")
-        } else {
-            refreshStationCatalog()
         }
         rebuildDisplayedStations()
         Task.detached(priority: .utility) { [weak self] in
@@ -248,11 +246,6 @@ public final class SeismicMonitorViewModel {
         }
         startResourceMonitor()
         startEarthquakeFeedRefresh()
-        if UserDefaults.standard.bool(forKey: StateKeys.wasStreaming) {
-            Task { @MainActor [weak self] in
-                self?.connect()
-            }
-        }
     }
 
     public func saveState(wasStreamingOverride: Bool? = nil) {

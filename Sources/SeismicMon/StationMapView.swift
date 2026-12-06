@@ -152,12 +152,37 @@ private struct NativeStationMKMapView: NSViewRepresentable {
         }
 
         func styleAnnotationView(_ view: MKAnnotationView, isSelected: Bool) {
-            let size: CGFloat = isSelected ? 15 : 10
-            view.frame = CGRect(x: 0, y: 0, width: size, height: size)
-            view.layer?.cornerRadius = size * 0.5
-            view.layer?.backgroundColor = (isSelected ? NSColor.systemTeal : NSColor.systemOrange).cgColor
-            view.layer?.borderColor = (isSelected ? NSColor.white : NSColor.black.withAlphaComponent(0.6)).cgColor
-            view.layer?.borderWidth = isSelected ? 2.0 : 1.0
+            let dotSize: CGFloat = isSelected ? 14 : 9
+            let labelW: CGFloat = 68
+            let labelH: CGFloat = 13
+            let totalH = dotSize + 2 + labelH
+            view.frame = CGRect(x: 0, y: 0, width: labelW, height: totalH)
+            view.centerOffset = CGPoint(x: 0, y: (totalH - dotSize) * 0.5)
+
+            view.layer?.sublayers?.forEach { $0.removeFromSuperlayer() }
+
+            let dotLayer = CALayer()
+            dotLayer.frame = CGRect(x: (labelW - dotSize) * 0.5, y: totalH - dotSize, width: dotSize, height: dotSize)
+            dotLayer.cornerRadius = dotSize * 0.5
+            dotLayer.backgroundColor = (isSelected ? NSColor.systemTeal : NSColor.systemOrange).cgColor
+            dotLayer.borderColor = (isSelected ? NSColor.white : NSColor.black.withAlphaComponent(0.65)).cgColor
+            dotLayer.borderWidth = isSelected ? 2.0 : 1.0
+            view.layer?.addSublayer(dotLayer)
+
+            if let stAnn = view.annotation as? StationAnnotation {
+                let textLayer = CATextLayer()
+                textLayer.string = "\(stAnn.station.network).\(stAnn.station.station)"
+                textLayer.font = NSFont.monospacedSystemFont(ofSize: 9.5, weight: isSelected ? .bold : .semibold)
+                textLayer.fontSize = 9.5
+                textLayer.alignmentMode = .center
+                textLayer.contentsScale = NSScreen.main?.backingScaleFactor ?? 2.0
+                textLayer.foregroundColor = (isSelected ? NSColor.systemTeal : NSColor.white).cgColor
+                textLayer.backgroundColor = NSColor.black.withAlphaComponent(0.76).cgColor
+                textLayer.cornerRadius = 3
+                textLayer.frame = CGRect(x: 0, y: 0, width: labelW, height: labelH)
+                view.layer?.addSublayer(textLayer)
+            }
+
             view.zPriority = isSelected ? .max : .defaultUnselected
         }
 

@@ -15,8 +15,8 @@ A native macOS SwiftUI + Metal application for monitoring real-time online seism
   - Recursive STA (~1s) / LTA (~30s) trigger detection (`3.5×` trigger, `1.8×` detrigger) with live trigger log and visual trace highlighting.
   - Live **USGS Earthquakes (24H)** feed (`all_day.geojson`, uncached) auto-refreshing every 60 seconds in the sidebar with magnitude badges, depth, UTC time, and click-to-open event details.
 - **Interactive Station Map (`MapKit`) & SQLite Cache**
-  - **Load All Live Stations** intersects EarthScope FDSNWS coordinates with live SeedLink `INFO STREAMS` discovery and persists them in a local SQLite database (`~/Library/Application Support/SeismicMon/stations.sqlite`) so subsequent launches load immediately without querying the server.
-  - Lightweight layer-backed station markers, zoom controls (`+`, `-`, Reset World), Fast Vector / Satellite map toggle, **Faults** overlay, **Plates** (tectonic plate boundaries) overlay, live search filter, and sortable station list (Network, Station, State/Region, Country, Name, Latitude, Longitude).
+  - **Load All Live Stations** intersects EarthScope FDSNWS coordinates with live SeedLink `INFO STREAMS` discovery and persists them in a local SQLite database (`~/Library/Application Support/SeismicMon/stations.sqlite`); subsequent launches load locally without connecting to the SeedLink server until you select a station or connect (`⌘R`).
+  - Lightweight layer-backed station markers with high-contrast labels, zoom controls (`+`, `-`, Reset World), Fast Vector / Satellite map toggle, **Faults** overlay, **Plates** (tectonic plate boundaries) overlay, live search filter, and sortable station list (Network, Station, State/Region, Country, Name, Latitude, Longitude).
   - Draggable separator between the map and waveform display.
 - **macOS Native Experience**
   - Menu bar controls (**Connection**: Connect/Disconnect `⌘R`, Server Connection Data `⌘I`, Station Database `⌘D`, Clear Buffer `⌘L`; **Settings...** `⌘,`).
@@ -51,6 +51,6 @@ swift run SeismicVerify
 - `Package.swift` — Swift Package Manager manifest (`SeismicCore`, `SeismicMon`, `SeismicVerify`, `SeismicCoreTests`)
 - `Sources/SeismicCore/` — miniSEED parser, SeedLink v3 client (`INFO STREAMS` + data streaming), SQLite station database (`StationDatabase`), fault/plate catalogs, USGS 24h earthquake feed, waveform buffer, STA/LTA detector, playout/FFT actor, Mach process metrics
 - `Sources/SeismicMon/` — SwiftUI views, Metal GPU renderer, Accelerate spectrogram view, MapKit station map, Station Database, Settings & Connection Inspector windows
-- `Sources/SeismicVerify/` — CLI verification runner for Steim-1/Steim-2, STA/LTA, and station presets
+- `Sources/SeismicVerify/` — CLI verification runner for Steim-1/Steim-2, STA/LTA, SQLite station persistence, and station presets
 - `scripts/generate_icon.swift` — CoreGraphics `.icns` app icon generator
 - `build-app.sh` — Release build & `.app` bundler

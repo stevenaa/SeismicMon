@@ -242,12 +242,36 @@ func testPresetSelectorFormatting() {
     print("PASS: testPresetSelectorFormatting")
 }
 
+func testStationDatabaseRoundTrip() throws {
+    let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("seismicmon-db-test-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: tmpDir) }
+    let db = StationDatabase(directory: tmpDir)
+    let sample = [
+        SeismicStation(
+            network: "IU",
+            station: "ANMO",
+            location: "00",
+            channel: "BHZ",
+            name: "Albuquerque, New Mexico, USA",
+            latitude: 34.9459,
+            longitude: -106.4572
+        )
+    ]
+    db.replaceStations(sample)
+    let loaded = db.loadStations()
+    assertEqual(loaded.count, 1, "loaded station count")
+    assertEqual(loaded[0].name, "Albuquerque, New Mexico, USA", "loaded station name")
+    assertEqual(loaded[0].station, "ANMO", "loaded station code")
+    print("PASS: testStationDatabaseRoundTrip")
+}
+
 do {
     try testSteim1RoundTrip()
     try testSteim2Decoding()
     testWaveformBufferTrigger()
     testPresetSelectorFormatting()
-    print("ALL 4 VERIFICATION TESTS PASSED")
+    try testStationDatabaseRoundTrip()
+    print("ALL 5 VERIFICATION TESTS PASSED")
 } catch {
     fputs("FAIL: \(error)\n", stderr)
     exit(1)
