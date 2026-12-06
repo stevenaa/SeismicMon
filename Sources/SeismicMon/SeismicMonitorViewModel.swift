@@ -3,6 +3,7 @@ import Foundation
 import Metal
 import Observation
 import SeismicCore
+import SwiftUI
 
 public enum ConnectionState: Equatable, Sendable {
     case disconnected
@@ -23,6 +24,31 @@ public enum ConnectionState: Equatable, Sendable {
         switch self {
         case .connecting, .streaming: return true
         case .disconnected, .error: return false
+        }
+    }
+}
+
+public enum AppThemeOption: String, CaseIterable, Identifiable, Sendable {
+    case system = "System"
+    case dark = "Dark"
+    case light = "Light"
+
+    public var id: String { rawValue }
+
+    public var colorScheme: ColorScheme? {
+        switch self {
+        case .system: return nil
+        case .dark: return .dark
+        case .light: return .light
+        }
+    }
+
+    @MainActor
+    public var nsAppearance: NSAppearance? {
+        switch self {
+        case .system: return nil
+        case .dark: return NSAppearance(named: .darkAqua)
+        case .light: return NSAppearance(named: .aqua)
         }
     }
 }
@@ -102,17 +128,20 @@ public final class SeismicMonitorViewModel {
     public var selectedStationName: String = "Albuquerque, New Mexico, USA" { didSet { saveState() } }
 
     // Map & station catalog
-    public var stations: [SeismicStation] = SeismicStationCatalog.builtInStations
+    public var stations: [SeismicStation] = SeismicStationCatalog.builtInStations { didSet { rebuildDisplayedStations() } }
+    public private(set) var displayedStations: [SeismicStation] = SeismicStationCatalog.builtInStations
+    public private(set) var displayedStationsVersion: Int = 0
     public var selectedStationID: String? = "IU.ANMO.00.BHZ" { didSet { saveState() } }
-    public var stationSearchText: String = "" { didSet { saveState() } }
-    public var stationSortOption: StationSortOption = .network { didSet { saveState() } }
-    public var stationSortAscending: Bool = true { didSet { saveState() } }
+    public var stationSearchText: String = "" { didSet { saveState(); rebuildDisplayedStations() } }
+    public var stationSortOption: StationSortOption = .network { didSet { saveState(); rebuildDisplayedStations() } }
+    public var stationSortAscending: Bool = true { didSet { saveState(); rebuildDisplayedStations() } }
     public var showStationList: Bool = false { didSet { saveState() } }
     public var isLoadingStations: Bool = false
     public var showStationMap: Bool = true { didSet { saveState() } }
     public var mapHeight: CGFloat = 240 { didSet { saveState() } }
 
     // Display configuration
+    public var appTheme: AppThemeOption = .dark { didSet { saveState(); applyAppAppearance() } }
     public var timeWindow: TimeWindowOption = .fiveMinutes { didSet { saveState() } }
     public var waveformSpeed: WaveformSpeedOption = .realTime { didSet { saveState() } }
     public var demean: Bool = true { didSet { saveState() } }
@@ -159,6 +188,7 @@ public final class SeismicMonitorViewModel {
         static let showStationList = "seismicmon.showStationList"
         static let showStationMap = "seismicmon.showStationMap"
         static let mapHeight = "seismicmon.mapHeight"
+        static let appTheme = "seismicmon.appTheme"
         static let timeWindow = "seismicmon.timeWindow"
         static let waveformSpeed = "seismicmon.waveformSpeed"
         static let demean = "seismicmon.demean"
@@ -169,6 +199,8 @@ public final class SeismicMonitorViewModel {
 
     public init() {
         restoreState()
+        applyAppAppearance()
+        rebuildDisplayedStations()
         Task.detached(priority: .utility) { [weak self] in
             let name = MTLCreateSystemDefaultDevice()?.name ?? "Software"
             await MainActor.run {
@@ -199,6 +231,7 @@ public final class SeismicMonitorViewModel {
         defaults.set(showStationList, forKey: StateKeys.showStationList)
         defaults.set(showStationMap, forKey: StateKeys.showStationMap)
         defaults.set(Double(mapHeight), forKey: StateKeys.mapHeight)
+        defaults.set(appTheme.rawValue, forKey: StateKeys.appTheme)
         defaults.set(timeWindow.rawValue, forKey: StateKeys.timeWindow)
         defaults.set(waveformSpeed.rawValue, forKey: StateKeys.waveformSpeed)
         defaults.set(demean, forKey: StateKeys.demean)
@@ -243,6 +276,10 @@ public final class SeismicMonitorViewModel {
         let savedMapH = defaults.double(forKey: StateKeys.mapHeight)
         if savedMapH >= 100 {
             mapHeight = CGFloat(savedMapH)
+        }
+        if let rawTheme = defaults.string(forKey: StateKeys.appTheme),
+           let themeOpt = AppThemeOption(rawValue: rawTheme) {
+            appTheme = themeOpt
         }
         let savedWin = defaults.double(forKey: StateKeys.timeWindow)
         if let winOpt = TimeWindowOption(rawValue: savedWin) {
@@ -303,6 +340,53 @@ public final class SeismicMonitorViewModel {
             }
             self.isLoadingStations = false
         }
+    }
+
+    private func rebuildDisplayedStations() {
+        let query = stationSearchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let base: [SeismicStation]
+        if query.isEmpty {
+            base = stations
+        } else {
+            base = stations.filter {
+                $0.station.lowercased().contains(query) ||
+                $0.network.lowercased().contains(query) ||
+                $0.name.lowercased().contains(query)
+            }
+        }
+
+        let asc = stationSortAscending
+        displayedStations = base.sorted { a, b in
+            let ordered: Bool
+            switch stationSortOption {
+            case .network:
+                ordered = (a.network, a.station) < (b.network, b.station)
+            case .station:
+                ordered = (a.station, a.network) < (b.station, b.network)
+            case .state:
+                let cmp = a.stateOrRegion.localizedCaseInsensitiveCompare(b.stateOrRegion)
+                ordered = cmp == .orderedSame
+                    ? (a.station < b.station)
+                    : (cmp == .orderedAscending)
+            case .country:
+                let cmp = a.country.localizedCaseInsensitiveCompare(b.country)
+                ordered = cmp == .orderedSame
+                    ? (a.stateOrRegion.localizedCaseInsensitiveCompare(b.stateOrRegion) == .orderedAscending)
+                    : (cmp == .orderedAscending)
+            case .name:
+                ordered = a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
+            case .latitude:
+                ordered = a.latitude > b.latitude
+            case .longitude:
+                ordered = a.longitude < b.longitude
+            }
+            return asc ? ordered : !ordered
+        }
+        displayedStationsVersion &+= 1
+    }
+
+    private func applyAppAppearance() {
+        NSApp?.appearance = appTheme.nsAppearance
     }
 
     public func toggleConnection() {

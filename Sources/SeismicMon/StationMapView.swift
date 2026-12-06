@@ -18,7 +18,9 @@ final class StationAnnotation: NSObject, MKAnnotation {
 
 private struct NativeStationMKMapView: NSViewRepresentable {
     let stations: [SeismicStation]
+    let stationsVersion: Int
     let selectedID: String?
+    let useSatellite: Bool
     @Binding var zoomCommand: MapZoomCommand?
     let onSelect: (SeismicStation) -> Void
 
@@ -28,7 +30,7 @@ private struct NativeStationMKMapView: NSViewRepresentable {
 
     func makeNSView(context: Context) -> MKMapView {
         let mapView = MKMapView()
-        mapView.mapType = .hybridFlyover
+        mapView.mapType = useSatellite ? .hybridFlyover : .mutedStandard
         mapView.showsZoomControls = false
         mapView.showsCompass = true
         mapView.delegate = context.coordinator
@@ -43,23 +45,32 @@ private struct NativeStationMKMapView: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: MKMapView, context: Context) {
-        context.coordinator.onSelect = onSelect
-        context.coordinator.selectedID = selectedID
+        let coord = context.coordinator
+        coord.onSelect = onSelect
 
-        // Sync annotations only when station list changes
-        let newIDs = stations.map(\.id)
-        if context.coordinator.lastStationIDs != newIDs {
-            context.coordinator.lastStationIDs = newIDs
+        let targetMapType: MKMapType = useSatellite ? .hybridFlyover : .mutedStandard
+        if nsView.mapType != targetMapType {
+            nsView.mapType = targetMapType
+        }
+
+        // Fast O(1) skip when neither stations nor selection nor zoom changed
+        if coord.lastStationsVersion != stationsVersion {
+            coord.lastStationsVersion = stationsVersion
+            coord.selectedID = selectedID
             nsView.removeAnnotations(nsView.annotations)
             let annotations = stations.map { StationAnnotation(station: $0) }
+            coord.annotationsByID = Dictionary(uniqueKeysWithValues: annotations.map { ($0.station.id, $0) })
             nsView.addAnnotations(annotations)
-        } else {
-            // Refresh tint of existing marker views when selection changes
-            for annotation in nsView.annotations {
-                if let stAnn = annotation as? StationAnnotation,
-                   let view = nsView.view(for: stAnn) as? MKMarkerAnnotationView {
-                    view.markerTintColor = (stAnn.station.id == selectedID) ? .systemTeal : .systemOrange
-                }
+        } else if coord.selectedID != selectedID {
+            let oldID = coord.selectedID
+            coord.selectedID = selectedID
+            if let oldID, let oldAnn = coord.annotationsByID[oldID],
+               let oldView = nsView.view(for: oldAnn) as? MKMarkerAnnotationView {
+                oldView.markerTintColor = .systemOrange
+            }
+            if let newID = selectedID, let newAnn = coord.annotationsByID[newID],
+               let newView = nsView.view(for: newAnn) as? MKMarkerAnnotationView {
+                newView.markerTintColor = .systemTeal
             }
         }
 
@@ -93,7 +104,8 @@ private struct NativeStationMKMapView: NSViewRepresentable {
     final class Coordinator: NSObject, MKMapViewDelegate {
         var onSelect: (SeismicStation) -> Void
         var selectedID: String?
-        var lastStationIDs: [String] = []
+        var lastStationsVersion: Int = -1
+        var annotationsByID: [String: StationAnnotation] = [:]
 
         init(onSelect: @escaping (SeismicStation) -> Void) {
             self.onSelect = onSelect
@@ -129,67 +141,29 @@ enum MapZoomCommand: Equatable {
 @Observable
 private final class MapZoomState {
     var pendingCommand: MapZoomCommand?
+    var useSatellite: Bool = false
 }
 
 struct StationMapView: View {
     @Bindable var vm: SeismicMonitorViewModel
     private let zoomState = MapZoomState()
 
-    private var filteredStations: [SeismicStation] {
-        let query = vm.stationSearchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let base: [SeismicStation]
-        if query.isEmpty {
-            base = vm.stations
-        } else {
-            base = vm.stations.filter {
-                $0.station.lowercased().contains(query) ||
-                $0.network.lowercased().contains(query) ||
-                $0.name.lowercased().contains(query)
-            }
-        }
-
-        let asc = vm.stationSortAscending
-        return base.sorted { a, b in
-            let ordered: Bool
-            switch vm.stationSortOption {
-            case .network:
-                ordered = (a.network, a.station) < (b.network, b.station)
-            case .station:
-                ordered = (a.station, a.network) < (b.station, b.network)
-            case .state:
-                let cmp = a.stateOrRegion.localizedCaseInsensitiveCompare(b.stateOrRegion)
-                ordered = cmp == .orderedSame
-                    ? (a.station < b.station)
-                    : (cmp == .orderedAscending)
-            case .country:
-                let cmp = a.country.localizedCaseInsensitiveCompare(b.country)
-                ordered = cmp == .orderedSame
-                    ? (a.stateOrRegion.localizedCaseInsensitiveCompare(b.stateOrRegion) == .orderedAscending)
-                    : (cmp == .orderedAscending)
-            case .name:
-                ordered = a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
-            case .latitude:
-                ordered = a.latitude > b.latitude // North -> South when ascending
-            case .longitude:
-                ordered = a.longitude < b.longitude // West -> East when ascending
-            }
-            return asc ? ordered : !ordered
-        }
-    }
-
     var body: some View {
         @Bindable var zState = zoomState
+        let displayed = vm.displayedStations
         HStack(spacing: 0) {
             if vm.showStationList {
-                stationListPanel
+                stationListPanel(displayed)
                     .frame(width: 245)
                 Divider()
             }
 
             ZStack {
                 NativeStationMKMapView(
-                    stations: filteredStations,
+                    stations: displayed,
+                    stationsVersion: vm.displayedStationsVersion,
                     selectedID: vm.selectedStationID,
+                    useSatellite: zoomState.useSatellite,
                     zoomCommand: $zState.pendingCommand,
                     onSelect: { st in
                         vm.selectStation(st)
@@ -249,6 +223,7 @@ struct StationMapView: View {
                                 .font(.caption)
                         }
                         .menuStyle(.borderlessButton)
+                        .fixedSize()
                         .padding(.horizontal, 8)
                         .padding(.vertical, 5)
                         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 7))
@@ -264,11 +239,21 @@ struct StationMapView: View {
                         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 7))
                         .help("Show or hide sorted station list")
 
-                        Text("\(filteredStations.count)")
+                        Text("\(displayed.count)")
                             .font(.system(.caption2, design: .monospaced))
                             .padding(.horizontal, 7)
                             .padding(.vertical, 5)
                             .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 7))
+
+                        Button {
+                            zoomState.useSatellite.toggle()
+                        } label: {
+                            Image(systemName: zoomState.useSatellite ? "globe.americas.fill" : "map")
+                                .font(.caption)
+                        }
+                        .buttonStyle(.bordered)
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 7))
+                        .help(zoomState.useSatellite ? "Switch to Fast Vector Map" : "Switch to Satellite Map")
 
                         Spacer()
 
@@ -341,12 +326,12 @@ struct StationMapView: View {
         .clipShape(RoundedRectangle(cornerRadius: 10))
         .overlay(
             RoundedRectangle(cornerRadius: 10)
-                .stroke(Color.white.opacity(0.12), lineWidth: 1)
+                .stroke(Color.primary.opacity(0.14), lineWidth: 1)
         )
     }
 
-    private var stationListPanel: some View {
-        List(filteredStations) { st in
+    private func stationListPanel(_ stations: [SeismicStation]) -> some View {
+        List(stations) { st in
             let isSelected = (st.id == vm.selectedStationID)
             Button {
                 vm.selectStation(st)

@@ -43,6 +43,15 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
+            Section("Appearance") {
+                Picker("Theme", selection: $vm.appTheme) {
+                    ForEach(AppThemeOption.allCases) { opt in
+                        Text(opt.rawValue).tag(opt)
+                    }
+                }
+                .pickerStyle(.segmented)
+            }
+
             HStack {
                 Spacer()
                 Button("Apply & Reconnect") {
@@ -55,7 +64,7 @@ struct SettingsView: View {
         .formStyle(.grouped)
         .frame(width: 520)
         .padding(8)
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(vm.appTheme.colorScheme)
     }
 
     private func labeledField(_ title: String, text: Binding<String>) -> some View {

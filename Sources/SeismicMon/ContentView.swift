@@ -11,7 +11,7 @@ struct ContentView: View {
             mainDetail
                 .frame(minWidth: 640, maxWidth: .infinity, maxHeight: .infinity)
         }
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(vm.appTheme.colorScheme)
         .onChange(of: vm.timeWindow) { _, _ in
             vm.refreshVisibleState()
         }
@@ -140,7 +140,7 @@ struct ContentView: View {
                         Text(opt.label).tag(opt)
                     }
                 }
-                .frame(width: 115)
+                .frame(width: 175)
                 .help("Waveform drawing speed")
 
                 Toggle("Demean", isOn: $vm.demean)
@@ -190,7 +190,7 @@ struct ContentView: View {
                             Color.clear
                                 .frame(height: 12)
                             Capsule()
-                                .fill(Color.white.opacity(0.28))
+                                .fill(Color.secondary.opacity(0.45))
                                 .frame(width: 44, height: 4)
                         }
                         .contentShape(Rectangle())
@@ -248,7 +248,7 @@ struct ContentView: View {
                 }
                 .padding(.horizontal, 8)
                 .padding(.vertical, 4)
-                .background(Color.white.opacity(0.03), in: RoundedRectangle(cornerRadius: 6))
+                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 6))
             }
         }
         .padding(14)
@@ -302,7 +302,11 @@ struct ContentView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10)
-        .background(Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(Color.primary.opacity(0.10), lineWidth: 1)
+        )
     }
 
     private func formatMetric(_ value: Double) -> String {

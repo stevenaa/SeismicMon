@@ -44,10 +44,10 @@ struct SeismogramCanvasView: View {
                     VStack(spacing: 8) {
                         Image(systemName: "waveform.path.ecg")
                             .font(.system(size: 36, weight: .light))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Color.white.opacity(0.55))
                         Text("Waiting for seismic waveform data...")
                             .font(.callout)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Color.white.opacity(0.65))
                     }
                 }
             }
@@ -63,7 +63,7 @@ struct SeismogramCanvasView: View {
             .clipShape(RoundedRectangle(cornerRadius: 10))
             .overlay(
                 RoundedRectangle(cornerRadius: 10)
-                    .stroke(stats.isTriggered ? Color.orange.opacity(0.8) : Color.white.opacity(0.1), lineWidth: stats.isTriggered ? 2 : 1)
+                    .stroke(stats.isTriggered ? Color.orange.opacity(0.8) : Color.primary.opacity(0.14), lineWidth: stats.isTriggered ? 2 : 1)
             )
         }
     }
@@ -113,7 +113,7 @@ struct SeismogramCanvasView: View {
                 let val = (1.0 - 2.0 * Double(frac)) * halfRange + (demean ? 0 : centerVal)
                 Text(formatCount(val))
                     .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(.gray)
+                    .foregroundStyle(Color.white.opacity(0.65))
                     .frame(width: insets.left - 8, alignment: .trailing)
                     .position(x: (insets.left - 8) / 2, y: y)
             }
@@ -125,7 +125,7 @@ struct SeismogramCanvasView: View {
                 let t = startTime.addingTimeInterval(Double(frac) * timeWindow)
                 Text(Self.axisTimeFormatter.string(from: t) + "Z")
                     .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(.gray)
+                    .foregroundStyle(Color.white.opacity(0.65))
                     .position(x: x, y: size.height - 14)
             }
         }

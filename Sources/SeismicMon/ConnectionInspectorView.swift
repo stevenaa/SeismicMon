@@ -58,7 +58,7 @@ struct ConnectionInspectorView: View {
                         .textSelection(.enabled)
                         .padding(8)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 6))
+                        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 6))
                 }
             }
 
@@ -94,7 +94,7 @@ struct ConnectionInspectorView: View {
                             Spacer()
                         }
                         .frame(maxWidth: .infinity)
-                        .background(Color.white.opacity(0.03), in: RoundedRectangle(cornerRadius: 6))
+                        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 6))
                     } else {
                         List(vm.recentPackets) { pkt in
                             HStack(spacing: 8) {
@@ -131,7 +131,7 @@ struct ConnectionInspectorView: View {
             }
         }
         .padding(16)
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(vm.appTheme.colorScheme)
     }
 
     private func statBox(_ title: String, value: String) -> some View {
@@ -145,7 +145,7 @@ struct ConnectionInspectorView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(8)
-        .background(Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 6))
+        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 6))
     }
 
     private func lineColor(for line: String) -> Color {
