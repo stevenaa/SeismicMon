@@ -618,17 +618,6 @@ struct StationMapView: View {
                         .padding(.vertical, 5)
                         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 7))
 
-                        Button {
-                            vm.showStationList.toggle()
-                        } label: {
-                            Label("List", systemImage: "list.bullet")
-                                .font(.caption)
-                        }
-                        .buttonStyle(.bordered)
-                        .tint(vm.showStationList ? .cyan : .secondary)
-                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 7))
-                        .help("Show or hide sorted station list")
-
                         Text("\(displayed.count)")
                             .font(.system(.caption2, design: .monospaced))
                             .padding(.horizontal, 7)
