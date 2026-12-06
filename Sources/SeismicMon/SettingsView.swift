@@ -54,8 +54,8 @@ struct SettingsView: View {
 
             HStack {
                 Spacer()
-                Button("Apply & Reconnect") {
-                    vm.connect()
+                Button("Apply") {
+                    vm.saveState()
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.cyan)

@@ -19,7 +19,7 @@ A native macOS SwiftUI + Metal application for monitoring real-time online seism
   - Lightweight layer-backed station markers with high-contrast labels, zoom controls (`+`, `-`, Reset World), Fast Vector / Satellite map toggle, **Faults** overlay, **Plates** (tectonic plate boundaries) overlay, live search filter, and sortable station list (Network, Station, State/Region, Country, Name, Latitude, Longitude).
   - Draggable separator between the map and waveform display.
 - **macOS Native Experience**
-  - Menu bar controls (**Connection**: Connect/Disconnect `⌘R`, Server Connection Data `⌘I`, Station Database `⌘D`, Clear Buffer `⌘L`; **Settings...** `⌘,`).
+  - Menu bar controls (**Connection**: Connect/Disconnect `⌘R`, Server Connection Data `⌘I`, Station Database `⌘D`, Clear Buffer `⌘L`; **Settings...** `⌘,` to edit SeedLink host/port/NSLC and theme).
   - **Server Connection Inspector** window showing live protocol transcript and decoded packet feed.
   - **System / Dark / Light** theme selector in Settings.
   - Live **CPU%** and **Memory (MB)** telemetry via Darwin Mach APIs.
