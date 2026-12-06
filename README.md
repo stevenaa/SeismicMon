@@ -15,8 +15,8 @@ A native macOS SwiftUI + Metal application for monitoring real-time online seism
   - Recursive STA (~1s) / LTA (~30s) trigger detection (`3.5×` trigger, `1.8×` detrigger) with live trigger log and visual trace highlighting.
   - Full **USGS Earthquakes (24H)** feed (`all_day.geojson`, uncached, 60-second auto-refresh) persisted in SQLite with automatic >24-hour eviction, independently scrollable in the sidebar, and rendered as a toggleable **Quakes** map overlay (`M`-scaled & color-coded); clicking an event centers the map on its epicenter.
 - **Interactive Station Map (`MapKit`) & SQLite Cache**
-  - **Load All Live Stations** intersects EarthScope FDSNWS coordinates with live SeedLink `INFO STREAMS` discovery and persists them in a local SQLite database (`~/Library/Application Support/SeismicMon/stations.sqlite`); subsequent launches load locally without connecting to the SeedLink server until you select a station or connect (`⌘R`).
-  - Lightweight layer-backed station markers with high-contrast labels, zoom controls (`+`, `-`, Reset World), Fast Vector / Satellite map toggle, **Faults** overlay, **Plates** (tectonic plate boundaries) overlay, live search filter, and sortable station list (Network, Station, State/Region, Country, Name, Latitude, Longitude).
+  - **Load All Live Stations** intersects EarthScope FDSNWS coordinates with live SeedLink `INFO STREAMS` discovery and persists them in a local SQLite database (`~/Library/Application Support/SeismicMon/stations.sqlite`); subsequent launches load locally without connecting to the SeedLink server until you click **Connect** (`⌘R`).
+  - Lightweight layer-backed station markers with high-contrast labels, zoom & center-on-selected controls (`scope`, `+`, `-`, Reset World), 5 selectable map styles (**Muted**, **Standard**, **Satellite**, **Terrain**, **Ocean**) with two-tier in-memory and disk tile caching (`~/Library/Caches/SeismicMon/MapTiles`), **Stations** toggle (hides all stations except the selected one), **Faults** overlay, **Plates** (tectonic plate boundaries) overlay, live search filter, and sortable station list (Network, Station, State/Region, Country, Name, Latitude, Longitude).
   - Draggable separator between the map and waveform display.
 - **macOS Native Experience**
   - Menu bar controls (**Connection**: Connect/Disconnect `⌘R`, Server Connection Data `⌘I`, Station Database `⌘D`, Clear Buffer `⌘L`; **Settings...** `⌘,` to edit SeedLink host/port/NSLC and theme).
@@ -54,3 +54,4 @@ swift run SeismicVerify
 - `Sources/SeismicVerify/` — CLI verification runner for Steim-1/Steim-2, STA/LTA, SQLite station persistence, and station presets
 - `scripts/generate_icon.swift` — CoreGraphics `.icns` app icon generator
 - `build-app.sh` — Release build & `.app` bundler
+- `build-dmg.sh` — `.dmg` disk image packager

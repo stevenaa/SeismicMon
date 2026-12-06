@@ -34,19 +34,156 @@ final class FaultPolyline: MKPolyline {
     var isPlateBoundary: Bool = false
 }
 
+private final class MapTileCache: @unchecked Sendable {
+    static let shared = MapTileCache()
+
+    private let memoryCache: NSCache<NSString, NSData> = {
+        let cache = NSCache<NSString, NSData>()
+        cache.countLimit = 1024
+        cache.totalCostLimit = 96 * 1024 * 1024
+        return cache
+    }()
+
+    let diskQueue = DispatchQueue(
+        label: "com.seismicmon.maptilecache",
+        qos: .utility,
+        attributes: .concurrent
+    )
+
+    let session: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.httpMaximumConnectionsPerHost = 6
+        config.timeoutIntervalForRequest = 15
+        config.requestCachePolicy = .returnCacheDataElseLoad
+        return URLSession(configuration: config)
+    }()
+
+    let baseCacheDir: URL? = {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("SeismicMon/MapTiles", isDirectory: true)
+    }()
+
+    func memoryObject(forKey key: String) -> Data? {
+        memoryCache.object(forKey: key as NSString) as Data?
+    }
+
+    func setMemoryObject(_ data: Data, forKey key: String) {
+        memoryCache.setObject(data as NSData, forKey: key as NSString, cost: data.count)
+    }
+}
+
+/// Tile overlay backed by a shared in-memory `NSCache` and persistent disk cache under `~/Library/Caches/SeismicMon/MapTiles`.
+final class CachedTileOverlay: MKTileOverlay, @unchecked Sendable {
+    private let styleKey: String
+
+    init(urlTemplate: String, styleKey: String) {
+        self.styleKey = styleKey
+        super.init(urlTemplate: urlTemplate)
+    }
+
+    override func loadTile(at path: MKTileOverlayPath, result: @escaping (Data?, (any Error)?) -> Void) {
+        let cacheKey = "\(styleKey)/\(path.z)/\(path.x)_\(path.y)"
+        let cache = MapTileCache.shared
+
+        if let memData = cache.memoryObject(forKey: cacheKey) {
+            result(memData, nil)
+            return
+        }
+
+        let fileURL = cache.baseCacheDir?
+            .appendingPathComponent(styleKey, isDirectory: true)
+            .appendingPathComponent("\(path.z)", isDirectory: true)
+            .appendingPathComponent("\(path.x)_\(path.y).tile")
+
+        nonisolated(unsafe) let completion = result
+        cache.diskQueue.async {
+            if let fileURL,
+               let diskData = try? Data(contentsOf: fileURL),
+               !diskData.isEmpty {
+                cache.setMemoryObject(diskData, forKey: cacheKey)
+                completion(diskData, nil)
+                return
+            }
+
+            let tileURL = self.url(forTilePath: path)
+            cache.session.dataTask(with: tileURL) { data, response, error in
+                if let error {
+                    completion(nil, error)
+                    return
+                }
+                if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                    completion(nil, NSError(domain: "CachedTileOverlay", code: http.statusCode))
+                    return
+                }
+                guard let data, !data.isEmpty else {
+                    completion(nil, nil)
+                    return
+                }
+
+                cache.setMemoryObject(data, forKey: cacheKey)
+
+                if let fileURL {
+                    cache.diskQueue.async(flags: .barrier) {
+                        let dir = fileURL.deletingLastPathComponent()
+                        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                        try? data.write(to: fileURL, options: .atomic)
+                    }
+                }
+
+                completion(data, nil)
+            }.resume()
+        }
+    }
+}
+
 private struct NativeStationMKMapView: NSViewRepresentable {
     let stations: [SeismicStation]
     let stationsVersion: Int
+    let showStations: Bool
     let selectedID: String?
     let earthquakes: [USGSEarthquake]
     let earthquakesVersion: Int
     let showEarthquakes: Bool
     let selectedEarthquake: USGSEarthquake?
-    let useSatellite: Bool
+    let mapStyle: MapStyleOption
     let showFaultLines: Bool
     let showPlateBoundaries: Bool
     @Binding var zoomCommand: MapZoomCommand?
     let onSelect: (SeismicStation) -> Void
+
+    private func applyMapStyle(_ style: MapStyleOption, to mapView: MKMapView) {
+        let existingTiles = mapView.overlays.compactMap { $0 as? MKTileOverlay }
+        if !existingTiles.isEmpty {
+            mapView.removeOverlays(existingTiles)
+        }
+
+        switch style {
+        case .mutedStandard:
+            mapView.preferredConfiguration = MKStandardMapConfiguration(emphasisStyle: .muted)
+        case .standard:
+            mapView.preferredConfiguration = MKStandardMapConfiguration(emphasisStyle: .default)
+        case .satellite:
+            mapView.preferredConfiguration = MKHybridMapConfiguration(elevationStyle: .realistic)
+        case .terrain:
+            mapView.preferredConfiguration = MKStandardMapConfiguration(emphasisStyle: .muted)
+            let tile = CachedTileOverlay(
+                urlTemplate: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}",
+                styleKey: "terrain"
+            )
+            tile.canReplaceMapContent = true
+            tile.maximumZ = 15
+            mapView.insertOverlay(tile, at: 0, level: .aboveLabels)
+        case .ocean:
+            mapView.preferredConfiguration = MKStandardMapConfiguration(emphasisStyle: .muted)
+            let tile = CachedTileOverlay(
+                urlTemplate: "https://server.arcgisonline.com/ArcGIS/rest/services/Ocean/World_Ocean_Base/MapServer/tile/{z}/{y}/{x}",
+                styleKey: "ocean"
+            )
+            tile.canReplaceMapContent = true
+            tile.maximumZ = 13
+            mapView.insertOverlay(tile, at: 0, level: .aboveLabels)
+        }
+    }
 
     func makeCoordinator() -> Coordinator {
         Coordinator(onSelect: onSelect)
@@ -54,7 +191,8 @@ private struct NativeStationMKMapView: NSViewRepresentable {
 
     func makeNSView(context: Context) -> MKMapView {
         let mapView = MKMapView()
-        mapView.mapType = useSatellite ? .hybridFlyover : .mutedStandard
+        applyMapStyle(mapStyle, to: mapView)
+        context.coordinator.lastMapStyle = mapStyle
         mapView.showsZoomControls = false
         mapView.showsCompass = true
         mapView.delegate = context.coordinator
@@ -72,15 +210,16 @@ private struct NativeStationMKMapView: NSViewRepresentable {
         let coord = context.coordinator
         coord.onSelect = onSelect
 
-        let targetMapType: MKMapType = useSatellite ? .hybridFlyover : .mutedStandard
-        if nsView.mapType != targetMapType {
-            nsView.mapType = targetMapType
+        if coord.lastMapStyle != mapStyle {
+            coord.lastMapStyle = mapStyle
+            applyMapStyle(mapStyle, to: nsView)
         }
 
         if coord.lastShowFaultLines != showFaultLines || coord.lastShowPlateBoundaries != showPlateBoundaries {
             coord.lastShowFaultLines = showFaultLines
             coord.lastShowPlateBoundaries = showPlateBoundaries
-            nsView.removeOverlays(nsView.overlays)
+            let existingFaults = nsView.overlays.compactMap { $0 as? FaultPolyline }
+            nsView.removeOverlays(existingFaults)
             let overlays: [FaultPolyline] = FaultLineCatalog.majorFaults.compactMap { fault in
                 if fault.isPlateBoundary && !showPlateBoundaries { return nil }
                 if !fault.isPlateBoundary && !showFaultLines { return nil }
@@ -92,19 +231,33 @@ private struct NativeStationMKMapView: NSViewRepresentable {
                 return poly
             }
             if !overlays.isEmpty {
-                nsView.addOverlays(overlays)
+                nsView.addOverlays(overlays, level: .aboveLabels)
             }
         }
 
-        // Fast O(1) skip when neither stations nor selection nor zoom changed
-        if coord.lastStationsVersion != stationsVersion {
+        // Fast O(1) skip when neither stations nor visibility nor selection (when hiding others) changed
+        let needsStationRebuild = coord.lastStationsVersion != stationsVersion
+            || coord.lastShowStations != showStations
+            || (!showStations && coord.selectedID != selectedID)
+        if needsStationRebuild {
             coord.lastStationsVersion = stationsVersion
+            coord.lastShowStations = showStations
             coord.selectedID = selectedID
             let existingStationAnns = nsView.annotations.compactMap { $0 as? StationAnnotation }
             nsView.removeAnnotations(existingStationAnns)
-            let annotations = stations.map { StationAnnotation(station: $0) }
+            let visibleStations: [SeismicStation]
+            if showStations {
+                visibleStations = stations
+            } else if let selectedID {
+                visibleStations = stations.filter { $0.id == selectedID }
+            } else {
+                visibleStations = []
+            }
+            let annotations = visibleStations.map { StationAnnotation(station: $0) }
             coord.annotationsByID = Dictionary(uniqueKeysWithValues: annotations.map { ($0.station.id, $0) })
-            nsView.addAnnotations(annotations)
+            if !annotations.isEmpty {
+                nsView.addAnnotations(annotations)
+            }
         } else if coord.selectedID != selectedID {
             let oldID = coord.selectedID
             coord.selectedID = selectedID
@@ -150,14 +303,14 @@ private struct NativeStationMKMapView: NSViewRepresentable {
         }
 
         if let cmd = zoomCommand {
-            applyZoom(cmd, to: nsView)
+            applyZoom(cmd, to: nsView, coordinator: coord)
             DispatchQueue.main.async {
                 self.zoomCommand = nil
             }
         }
     }
 
-    private func applyZoom(_ command: MapZoomCommand, to mapView: MKMapView) {
+    private func applyZoom(_ command: MapZoomCommand, to mapView: MKMapView, coordinator: Coordinator) {
         var region = mapView.region
         switch command {
         case .zoomIn:
@@ -171,6 +324,16 @@ private struct NativeStationMKMapView: NSViewRepresentable {
                 center: CLLocationCoordinate2D(latitude: 20, longitude: -20),
                 span: MKCoordinateSpan(latitudeDelta: 120, longitudeDelta: 180)
             )
+        case .centerSelected:
+            if let id = selectedID,
+               let st = stations.first(where: { $0.id == id }) ?? coordinator.annotationsByID[id]?.station {
+                region = MKCoordinateRegion(
+                    center: CLLocationCoordinate2D(latitude: st.latitude, longitude: st.longitude),
+                    span: MKCoordinateSpan(latitudeDelta: 4.0, longitudeDelta: 4.0)
+                )
+            } else {
+                return
+            }
         }
         mapView.setRegion(region, animated: true)
     }
@@ -180,6 +343,7 @@ private struct NativeStationMKMapView: NSViewRepresentable {
         var onSelect: (SeismicStation) -> Void
         var selectedID: String?
         var lastStationsVersion: Int = -1
+        var lastShowStations: Bool?
         var lastEarthquakesVersion: Int = -1
         var lastShowEarthquakes: Bool?
         var lastEarthquakeID: String?
@@ -187,6 +351,7 @@ private struct NativeStationMKMapView: NSViewRepresentable {
         var earthquakeAnnsByID: [String: EarthquakeAnnotation] = [:]
         var lastShowFaultLines: Bool?
         var lastShowPlateBoundaries: Bool?
+        var lastMapStyle: MapStyleOption?
         var annotationsByID: [String: StationAnnotation] = [:]
 
         init(onSelect: @escaping (SeismicStation) -> Void) {
@@ -275,6 +440,9 @@ private struct NativeStationMKMapView: NSViewRepresentable {
         }
 
         func mapView(_ mapView: MKMapView, rendererFor overlay: any MKOverlay) -> MKOverlayRenderer {
+            if let tileOverlay = overlay as? MKTileOverlay {
+                return MKTileOverlayRenderer(tileOverlay: tileOverlay)
+            }
             guard let faultPoly = overlay as? FaultPolyline else {
                 return MKOverlayRenderer(overlay: overlay)
             }
@@ -295,6 +463,7 @@ enum MapZoomCommand: Equatable {
     case zoomIn
     case zoomOut
     case resetWorld
+    case centerSelected
 }
 
 @Observable
@@ -320,12 +489,13 @@ struct StationMapView: View {
                 NativeStationMKMapView(
                     stations: displayed,
                     stationsVersion: vm.displayedStationsVersion,
+                    showStations: vm.showStationsOnMap,
                     selectedID: vm.selectedStationID,
                     earthquakes: vm.recentEarthquakes,
                     earthquakesVersion: vm.earthquakesVersion,
                     showEarthquakes: vm.showEarthquakes,
                     selectedEarthquake: vm.selectedEarthquake,
-                    useSatellite: vm.useSatelliteMap,
+                    mapStyle: vm.mapStyle,
                     showFaultLines: vm.showFaultLines,
                     showPlateBoundaries: vm.showPlateBoundaries,
                     zoomCommand: $zState.pendingCommand,
@@ -409,48 +579,35 @@ struct StationMapView: View {
                             .padding(.vertical, 5)
                             .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 7))
 
-                        Button {
-                            vm.showFaultLines.toggle()
+                        Menu {
+                            ForEach(MapStyleOption.allCases) { style in
+                                Button {
+                                    vm.mapStyle = style
+                                } label: {
+                                    if vm.mapStyle == style {
+                                        Label(style.rawValue, systemImage: "checkmark")
+                                    } else {
+                                        Text(style.rawValue)
+                                    }
+                                }
+                            }
                         } label: {
-                            Label("Faults", systemImage: "line.diagonal")
-                                .font(.caption)
+                            Label(
+                                vm.mapStyle.rawValue,
+                                systemImage: vm.mapStyle == .satellite ? "globe.americas.fill" : "map"
+                            )
+                            .font(.caption)
                         }
-                        .buttonStyle(.bordered)
-                        .tint(vm.showFaultLines ? .red : .secondary)
+                        .menuStyle(.borderlessButton)
+                        .fixedSize()
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
                         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 7))
-                        .help("Show or hide regional fault lines")
-
-                        Button {
-                            vm.showPlateBoundaries.toggle()
-                        } label: {
-                            Label("Plates", systemImage: "square.split.2x2")
-                                .font(.caption)
-                        }
-                        .buttonStyle(.bordered)
-                        .tint(vm.showPlateBoundaries ? .orange : .secondary)
-                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 7))
-                        .help("Show or hide tectonic plate boundaries")
-
-                        Button {
-                            vm.showEarthquakes.toggle()
-                        } label: {
-                            Label("Quakes", systemImage: "exclamationmark.circle")
-                                .font(.caption)
-                        }
-                        .buttonStyle(.bordered)
-                        .tint(vm.showEarthquakes ? .red : .secondary)
-                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 7))
-                        .help("Show or hide 24-hour USGS earthquakes on map")
-
-                        Button {
-                            vm.useSatelliteMap.toggle()
-                        } label: {
-                            Image(systemName: vm.useSatelliteMap ? "globe.americas.fill" : "map")
-                                .font(.caption)
-                        }
-                        .buttonStyle(.bordered)
-                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 7))
-                        .help(vm.useSatelliteMap ? "Switch to Fast Vector Map" : "Switch to Satellite Map")
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7)
+                                .stroke(Color.primary.opacity(0.15), lineWidth: 0.5)
+                        )
+                        .help("Choose map style")
 
                         Spacer()
 
@@ -474,10 +631,70 @@ struct StationMapView: View {
 
                     Spacer()
 
-                    // Bottom-right Zoom In / Zoom Out / Reset World controls
-                    HStack {
+                    // Bottom-left Layer Toggles + Bottom-right Center / Zoom controls
+                    HStack(alignment: .bottom) {
+                        HStack(spacing: 6) {
+                            Button {
+                                vm.showStationsOnMap.toggle()
+                            } label: {
+                                Label("Stations", systemImage: "antenna.radiowaves.left.and.right")
+                                    .font(.caption)
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(vm.showStationsOnMap ? .cyan : .secondary)
+                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 7))
+                            .help("Show all stations or only the selected station on map")
+
+                            Button {
+                                vm.showFaultLines.toggle()
+                            } label: {
+                                Label("Faults", systemImage: "line.diagonal")
+                                    .font(.caption)
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(vm.showFaultLines ? .red : .secondary)
+                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 7))
+                            .help("Show or hide regional fault lines")
+
+                            Button {
+                                vm.showPlateBoundaries.toggle()
+                            } label: {
+                                Label("Plates", systemImage: "square.split.2x2")
+                                    .font(.caption)
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(vm.showPlateBoundaries ? .orange : .secondary)
+                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 7))
+                            .help("Show or hide tectonic plate boundaries")
+
+                            Button {
+                                vm.showEarthquakes.toggle()
+                            } label: {
+                                Label("Quakes", systemImage: "exclamationmark.circle")
+                                    .font(.caption)
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(vm.showEarthquakes ? .red : .secondary)
+                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 7))
+                            .help("Show or hide 24-hour USGS earthquakes on map")
+                        }
+                        .padding(10)
+
                         Spacer()
+
                         VStack(spacing: 4) {
+                            Button {
+                                zoomState.pendingCommand = .centerSelected
+                            } label: {
+                                Image(systemName: "scope")
+                                    .frame(width: 26, height: 24)
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(vm.selectedStationID == nil)
+                            .help("Center Map on Selected Station")
+
+                            Divider().frame(width: 20)
+
                             Button {
                                 zoomState.pendingCommand = .zoomIn
                             } label: {

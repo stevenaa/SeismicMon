@@ -53,6 +53,16 @@ public enum AppThemeOption: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+public enum MapStyleOption: String, CaseIterable, Identifiable, Sendable {
+    case mutedStandard = "Muted"
+    case standard = "Standard"
+    case satellite = "Satellite"
+    case terrain = "Terrain"
+    case ocean = "Ocean"
+
+    public var id: String { rawValue }
+}
+
 public enum SpectrogramFFTSizeOption: Int, CaseIterable, Identifiable, Sendable {
     case fft64 = 64
     case fft128 = 128
@@ -149,6 +159,7 @@ public final class SeismicMonitorViewModel {
     public var showStationList: Bool = false { didSet { saveState() } }
     public var isLoadingStations: Bool = false
     public var showStationMap: Bool = true { didSet { saveState() } }
+    public var showStationsOnMap: Bool = true { didSet { saveState() } }
     public var showSpectrogram: Bool = true { didSet { saveState(); refreshVisibleState() } }
     public var spectrogramFFTSize: SpectrogramFFTSizeOption = .fft128 { didSet { saveState(); refreshVisibleState() } }
     public var spectrogramAutoScale: Bool = true { didSet { saveState(); refreshVisibleState() } }
@@ -157,7 +168,7 @@ public final class SeismicMonitorViewModel {
     public var showFaultLines: Bool = true { didSet { saveState() } }
     public var showPlateBoundaries: Bool = true { didSet { saveState() } }
     public var showEarthquakes: Bool = true { didSet { saveState() } }
-    public var useSatelliteMap: Bool = false { didSet { saveState() } }
+    public var mapStyle: MapStyleOption = .mutedStandard { didSet { saveState() } }
     public var mapHeight: CGFloat = 240
 
     // Display configuration
@@ -217,6 +228,7 @@ public final class SeismicMonitorViewModel {
         static let stationSortAscending = "seismicmon.stationSortAscending"
         static let showStationList = "seismicmon.showStationList"
         static let showStationMap = "seismicmon.showStationMap"
+        static let showStationsOnMap = "seismicmon.showStationsOnMap"
         static let showSpectrogram = "seismicmon.showSpectrogram"
         static let spectrogramFFTSize = "seismicmon.spectrogramFFTSize"
         static let spectrogramAutoScale = "seismicmon.spectrogramAutoScale"
@@ -226,6 +238,7 @@ public final class SeismicMonitorViewModel {
         static let showPlateBoundaries = "seismicmon.showPlateBoundaries"
         static let showEarthquakes = "seismicmon.showEarthquakes"
         static let useSatelliteMap = "seismicmon.useSatelliteMap"
+        static let mapStyle = "seismicmon.mapStyle"
         static let mapHeight = "seismicmon.mapHeight"
         static let appTheme = "seismicmon.appTheme"
         static let timeWindow = "seismicmon.timeWindow"
@@ -276,6 +289,7 @@ public final class SeismicMonitorViewModel {
         defaults.set(stationSortAscending, forKey: StateKeys.stationSortAscending)
         defaults.set(showStationList, forKey: StateKeys.showStationList)
         defaults.set(showStationMap, forKey: StateKeys.showStationMap)
+        defaults.set(showStationsOnMap, forKey: StateKeys.showStationsOnMap)
         defaults.set(showSpectrogram, forKey: StateKeys.showSpectrogram)
         defaults.set(spectrogramFFTSize.rawValue, forKey: StateKeys.spectrogramFFTSize)
         defaults.set(spectrogramAutoScale, forKey: StateKeys.spectrogramAutoScale)
@@ -284,7 +298,7 @@ public final class SeismicMonitorViewModel {
         defaults.set(showFaultLines, forKey: StateKeys.showFaultLines)
         defaults.set(showPlateBoundaries, forKey: StateKeys.showPlateBoundaries)
         defaults.set(showEarthquakes, forKey: StateKeys.showEarthquakes)
-        defaults.set(useSatelliteMap, forKey: StateKeys.useSatelliteMap)
+        defaults.set(mapStyle.rawValue, forKey: StateKeys.mapStyle)
         defaults.set(Double(mapHeight), forKey: StateKeys.mapHeight)
         defaults.set(appTheme.rawValue, forKey: StateKeys.appTheme)
         defaults.set(timeWindow.rawValue, forKey: StateKeys.timeWindow)
@@ -330,6 +344,9 @@ public final class SeismicMonitorViewModel {
         if defaults.object(forKey: StateKeys.showStationMap) != nil {
             showStationMap = defaults.bool(forKey: StateKeys.showStationMap)
         }
+        if defaults.object(forKey: StateKeys.showStationsOnMap) != nil {
+            showStationsOnMap = defaults.bool(forKey: StateKeys.showStationsOnMap)
+        }
         if defaults.object(forKey: StateKeys.showSpectrogram) != nil {
             showSpectrogram = defaults.bool(forKey: StateKeys.showSpectrogram)
         }
@@ -356,8 +373,14 @@ public final class SeismicMonitorViewModel {
         if defaults.object(forKey: StateKeys.showEarthquakes) != nil {
             showEarthquakes = defaults.bool(forKey: StateKeys.showEarthquakes)
         }
-        if defaults.object(forKey: StateKeys.useSatelliteMap) != nil {
-            useSatelliteMap = defaults.bool(forKey: StateKeys.useSatelliteMap)
+        if let rawStyle = defaults.string(forKey: StateKeys.mapStyle) {
+            if let styleOpt = MapStyleOption(rawValue: rawStyle) {
+                mapStyle = styleOpt
+            } else if rawStyle == "Hybrid" || rawStyle == "Hybrid 3D" {
+                mapStyle = .satellite
+            }
+        } else if defaults.object(forKey: StateKeys.useSatelliteMap) != nil {
+            mapStyle = defaults.bool(forKey: StateKeys.useSatelliteMap) ? .satellite : .mutedStandard
         }
         let savedMapH = defaults.double(forKey: StateKeys.mapHeight)
         if savedMapH >= 100 {
@@ -402,7 +425,6 @@ public final class SeismicMonitorViewModel {
         location = st.location
         channel = st.channel
         selectedStationName = st.name
-        connect()
     }
 
     public func selectStationByID(_ id: String?) {
