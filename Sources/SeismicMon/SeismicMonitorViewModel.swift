@@ -56,6 +56,7 @@ public enum AppThemeOption: String, CaseIterable, Identifiable, Sendable {
 public enum MapStyleOption: String, CaseIterable, Identifiable, Sendable {
     case mutedStandard = "Muted"
     case standard = "Standard"
+    case dark = "Dark"
     case satellite = "Satellite"
     case terrain = "Terrain"
     case ocean = "Ocean"
@@ -140,7 +141,12 @@ public struct PacketLogEntry: Identifiable, Sendable {
 @Observable
 public final class SeismicMonitorViewModel {
     // Source configuration
-    public var host: String = SeedLinkEndpoint.earthScope.host { didSet { saveState() } }
+    public var host: String = SeedLinkEndpoint.earthScope.host {
+        didSet {
+            saveState()
+            rebuildDisplayedStations()
+        }
+    }
     public var portString: String = "18000" { didSet { saveState() } }
     public var network: String = "IU" { didSet { saveState() } }
     public var station: String = "ANMO" { didSet { saveState() } }
@@ -169,6 +175,7 @@ public final class SeismicMonitorViewModel {
     public var showPlateBoundaries: Bool = true { didSet { saveState() } }
     public var showEarthquakes: Bool = true { didSet { saveState() } }
     public var mapStyle: MapStyleOption = .mutedStandard { didSet { saveState() } }
+    public var mapCacheVersion: Int = 0
     public var mapHeight: CGFloat = 240
 
     // Display configuration
@@ -201,6 +208,7 @@ public final class SeismicMonitorViewModel {
     private let pipeline = SeismicPipelineActor()
     private var seedLinkClient: SeedLinkClient?
     private var streamTask: Task<Void, Never>?
+    private var streamGeneration: Int = 0
     private var playoutTask: Task<Void, Never>?
 
     public private(set) var gpuDeviceName: String = "Metal GPU"
@@ -271,6 +279,27 @@ public final class SeismicMonitorViewModel {
         }
         startResourceMonitor()
         startEarthquakeFeedRefresh()
+
+        let hasGeofon = cachedStations.contains {
+            $0.endpoint.host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == SeedLinkEndpoint.geofon.host
+        }
+        if !hasGeofon {
+            Task { [weak self] in
+                guard let fetched = try? await SeismicStationCatalog.fetchStations(for: .geofon),
+                      !fetched.isEmpty else { return }
+                await Task.detached(priority: .utility) {
+                    StationDatabase.shared.replaceStations(fetched, forHost: SeedLinkEndpoint.geofon.host)
+                }.value
+                await MainActor.run {
+                    guard let self else { return }
+                    let nonGeofon = self.stations.filter {
+                        $0.endpoint.host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != SeedLinkEndpoint.geofon.host
+                    }
+                    self.stations = nonGeofon + fetched
+                    self.appendLog("Saved \(fetched.count) GEOFON stations to local database.")
+                }
+            }
+        }
     }
 
     public func saveState(wasStreamingOverride: Bool? = nil) {
@@ -439,21 +468,83 @@ public final class SeismicMonitorViewModel {
         }
     }
 
-    public func refreshStationCatalog() {
+    public func selectEndpoint(_ endpoint: SeedLinkEndpoint) {
+        host = endpoint.host
+        portString = String(endpoint.port)
+        selectDefaultStationForActiveHost()
+        refreshCatalogIfNeededForActiveHost()
+    }
+
+    public func selectDefaultStationForActiveHost() {
+        let activeHost = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let hostStations = stations.filter {
+            $0.endpoint.host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == activeHost
+        }
+        let currentMatchesHost = hostStations.contains {
+            $0.network.caseInsensitiveCompare(network) == .orderedSame &&
+            $0.station.caseInsensitiveCompare(station) == .orderedSame
+        }
+        guard !currentMatchesHost else { return }
+
+        if let preset = StationPreset.defaults.first(where: { $0.endpoint.host.lowercased() == activeHost }) {
+            network = preset.network
+            station = preset.station
+            location = preset.location
+            channel = preset.channel
+            selectedStationName = "\(preset.title) · \(preset.region)"
+            selectedStationID = "\(preset.network).\(preset.station).\(preset.location).\(preset.channel)"
+        } else if let first = hostStations.first {
+            selectStation(first)
+        }
+    }
+
+    public func refreshCatalogIfNeededForActiveHost() {
+        let activeHost = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !activeHost.isEmpty else { return }
+        let hasStationsForHost = stations.contains {
+            $0.endpoint.host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == activeHost
+        }
+        if !hasStationsForHost {
+            refreshStationCatalog()
+        }
+    }
+
+    public func clearStationDatabase() {
+        stations = []
+        Task.detached(priority: .utility) {
+            StationDatabase.shared.clearStations()
+        }
+        appendLog("Cleared station database.")
+    }
+
+    public func refreshStationCatalog(for explicitEndpoint: SeedLinkEndpoint? = nil) {
         guard !isLoadingStations else { return }
+        let targetHost = (explicitEndpoint?.host ?? host).trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetPort = explicitEndpoint?.port ?? (UInt16(portString.trimmingCharacters(in: .whitespaces)) ?? 18000)
+        let endpoint = explicitEndpoint ?? SeedLinkEndpoint(name: targetHost, host: targetHost, port: targetPort)
         isLoadingStations = true
-        appendLog("Fetching all live stations from EarthScope SeedLink + FDSNWS...")
+        appendLog("Fetching all live stations from \(targetHost) SeedLink + FDSNWS...")
         Task {
             do {
-                let fetched = try await SeismicStationCatalog.fetchEarthScopeStations()
+                let fetched = try await SeismicStationCatalog.fetchStations(for: endpoint)
                 if !fetched.isEmpty {
-                    self.stations = fetched
+                    let otherHostStations = self.stations.filter {
+                        $0.endpoint.host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != targetHost.lowercased()
+                    }
+                    self.stations = otherHostStations + fetched
                     await Task.detached(priority: .utility) {
-                        StationDatabase.shared.replaceStations(fetched)
+                        StationDatabase.shared.replaceStations(fetched, forHost: targetHost)
                     }.value
-                    self.appendLog("Saved \(fetched.count) live stations to local database.")
+                    self.appendLog("Saved \(fetched.count) live stations for \(targetHost) to local database.")
+                    let currentMatches = fetched.contains {
+                        $0.network.caseInsensitiveCompare(self.network) == .orderedSame &&
+                        $0.station.caseInsensitiveCompare(self.station) == .orderedSame
+                    }
+                    if !currentMatches {
+                        self.selectDefaultStationForActiveHost()
+                    }
                 } else {
-                    self.appendLog("No live stations returned by server.")
+                    self.appendLog("No live stations returned by \(targetHost).")
                 }
             } catch {
                 self.appendLog("Station catalog fetch failed: \(error.localizedDescription)")
@@ -463,12 +554,22 @@ public final class SeismicMonitorViewModel {
     }
 
     private func rebuildDisplayedStations() {
+        let activeHost = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let hostStations: [SeismicStation]
+        if activeHost.isEmpty {
+            hostStations = stations
+        } else {
+            hostStations = stations.filter {
+                $0.endpoint.host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == activeHost
+            }
+        }
+
         let query = stationSearchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let base: [SeismicStation]
         if query.isEmpty {
-            base = stations
+            base = hostStations
         } else {
-            base = stations.filter {
+            base = hostStations.filter {
                 $0.station.lowercased().contains(query) ||
                 $0.network.lowercased().contains(query) ||
                 $0.name.lowercased().contains(query)
@@ -612,6 +713,12 @@ public final class SeismicMonitorViewModel {
         }
     }
 
+    public func clearMapCache() {
+        MapTileCache.shared.clear()
+        mapCacheVersion &+= 1
+        appendLog("Cleared map tile cache.")
+    }
+
     // MARK: - Private Streaming
 
     private func startLiveSeedLink() {
@@ -621,6 +728,8 @@ public final class SeismicMonitorViewModel {
             return
         }
 
+        streamGeneration &+= 1
+        let gen = streamGeneration
         connectionState = .connecting
         let client = SeedLinkClient()
         self.seedLinkClient = client
@@ -629,11 +738,50 @@ public final class SeismicMonitorViewModel {
         let sta = station
         let loc = location
         let chan = channel
+        let activeHost = host.trimmingCharacters(in: .whitespaces)
 
         streamTask = Task { [weak self] in
             guard let self else { return }
             let watchdog = Task { [weak self] in
-                try? await Task.sleep(nanoseconds: 20_000_000_000)
+                try? await Task.sleep(nanoseconds: 8_000_000_000)
+                guard !Task.isCancelled else { return }
+                let shouldCheckFallback = await MainActor.run {
+                    guard let self, self.connectionState == .streaming, self.packetCount == 0 else { return false }
+                    return true
+                }
+                if shouldCheckFallback,
+                   let found = await SeismicStationCatalog.lookupBestChannel(network: net, station: sta, host: activeHost),
+                   (found.location != loc || found.channel != chan) {
+                    await MainActor.run {
+                        guard let self, self.connectionState == .streaming, self.packetCount == 0 else { return }
+                        self.location = found.location
+                        self.channel = found.channel
+                        self.selectedStationID = "\(net).\(sta).\(found.location).\(found.channel)"
+                        if let idx = self.stations.firstIndex(where: { $0.network == net && $0.station == sta }) {
+                            let old = self.stations[idx]
+                            let updated = SeismicStation(
+                                network: old.network,
+                                station: old.station,
+                                location: found.location,
+                                channel: found.channel,
+                                name: old.name,
+                                latitude: old.latitude,
+                                longitude: old.longitude,
+                                endpoint: old.endpoint
+                            )
+                            self.stations[idx] = updated
+                            StationDatabase.shared.replaceStations(self.stations)
+                        }
+                        let locDisplay = found.location.isEmpty ? "--" : found.location
+                        self.appendLog("No packets on \(net).\(sta).\(loc.isEmpty ? "--" : loc).\(chan) — switching to active channel \(locDisplay).\(found.channel)...")
+                        self.streamTask?.cancel()
+                        self.seedLinkClient?.disconnect()
+                        self.startLiveSeedLink()
+                    }
+                    return
+                }
+
+                try? await Task.sleep(nanoseconds: 12_000_000_000)
                 guard !Task.isCancelled else { return }
                 await MainActor.run {
                     guard let self, self.connectionState == .streaming, self.packetCount == 0 else { return }
@@ -643,26 +791,31 @@ public final class SeismicMonitorViewModel {
             defer { watchdog.cancel() }
             do {
                 let events = client.stream(
-                    host: self.host.trimmingCharacters(in: .whitespaces),
+                    host: activeHost,
                     port: port,
                     network: net,
                     station: sta,
                     location: loc,
-                    channel: chan
+                    channel: chan,
+                    backfillSeconds: 120
                 )
                 for try await event in events {
                     if Task.isCancelled { break }
                     await self.handleSeedLinkEvent(event)
                 }
-                if !Task.isCancelled && self.connectionState.isActive {
+                if !Task.isCancelled && self.streamGeneration == gen && self.connectionState.isActive {
                     self.connectionState = .disconnected
                     self.appendLog("Stream ended.")
                 }
             } catch is CancellationError {
-                self.connectionState = .disconnected
+                if self.streamGeneration == gen {
+                    self.connectionState = .disconnected
+                }
             } catch {
-                self.connectionState = .error(error.localizedDescription)
-                self.appendLog("Error: \(error.localizedDescription)")
+                if self.streamGeneration == gen {
+                    self.connectionState = .error(error.localizedDescription)
+                    self.appendLog("Error: \(error.localizedDescription)")
+                }
             }
         }
     }

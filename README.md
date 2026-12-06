@@ -4,8 +4,8 @@ A native macOS SwiftUI + Metal application for monitoring real-time online seism
 
 ## Features
 
-- **Pure-Swift SeedLink v3 & miniSEED 2.4 Engine (`SeismicCore`)**
-  - Native `Network.framework` (`NWConnection`) TCP client with `TCP_NODELAY`, connection/handshake timeouts, and 520-byte packet framing (`SL` data records and `SLINFO` XML).
+- **Pure-Swift SeedLink & miniSEED 2.4 Engine (`SeismicCore`)**
+  - WebSocket-first SeedLink (`wss://<host>/seedlink`, `SeedLink3.1`) with automatic fallback to native `Network.framework` (`NWConnection`) TCP (`host:port`, TLS on port `18500`), 120s `TIME` backfill, 520-byte packet framing (`SL` data records and `SLINFO` miniSEED XML), and automatic FDSNWS channel discovery fallback.
   - Full miniSEED 2.4 parser supporting **Steim-1**, **Steim-2**, Int16, Int32, Float32, and Float64 encodings, plus Blockette 1000/1001.
 - **Metal GPU Waveform Renderer & Real-Time Spectrogram**
   - Hardware-accelerated `MTKView` (`Metal` / `MetalKit`) rendering with runtime-compiled MSL shaders, reusable `MTLBuffer`, gridlines, UTC timestamps, STA/LTA trigger markers, and hover sample inspection.
@@ -13,13 +13,14 @@ A native macOS SwiftUI + Metal application for monitoring real-time online seism
   - Time-aligned `Accelerate` (`vDSP`) `0–50 Hz` STFT spectrogram with configurable FFT window size (`64`, `128`, `256`, `512`, `1024 pt`), **Auto** percentile contrast scaling, **Sensitivity** slider (`-25` to `+25 dB`), and resizable panel height.
 - **Automatic STA/LTA & USGS 24-Hour Earthquakes**
   - Recursive STA (~1s) / LTA (~30s) trigger detection (`3.5×` trigger, `1.8×` detrigger) with live trigger log and visual trace highlighting.
-  - Full **USGS Earthquakes (24H)** feed (`all_day.geojson`, uncached, 60-second auto-refresh) persisted in SQLite with automatic >24-hour eviction, independently scrollable in the sidebar, and rendered as a toggleable **Quakes** map overlay (`M`-scaled & color-coded); clicking an event centers the map on its epicenter.
+  - Full **USGS Earthquakes (24H)** feed (`all_day.geojson`, uncached, 60-second auto-refresh) persisted in SQLite with automatic >24-hour eviction, independently scrollable in the sidebar, and rendered as a toggleable **Quakes** map overlay using seismic wave markers (`M`-scaled & color-coded) with a magnitude legend and clickable in-map earthquake info card (depth, coordinates, timestamp, USGS link); clicking an event in the sidebar centers the map on its epicenter.
 - **Interactive Station Map (`MapKit`) & SQLite Cache**
-  - **Load All Live Stations** intersects EarthScope FDSNWS coordinates with live SeedLink `INFO STREAMS` discovery and persists them in a local SQLite database (`~/Library/Application Support/SeismicMon/stations.sqlite`); subsequent launches load locally without connecting to the SeedLink server until you click **Connect** (`⌘R`).
-  - Lightweight layer-backed station markers with high-contrast labels, zoom & center-on-selected controls (`scope`, `+`, `-`, Reset World), 5 selectable map styles (**Muted**, **Standard**, **Satellite**, **Terrain**, **Ocean**) with two-tier in-memory and disk tile caching (`~/Library/Caches/SeismicMon/MapTiles`), **Stations** toggle (hides all stations except the selected one), **Faults** overlay, **Plates** (tectonic plate boundaries) overlay, live search filter, and sortable station list (Network, Station, State/Region, Country, Name, Latitude, Longitude).
+  - **Station Database (`⌘D`)** supports **Update EarthScope**, **Update GEOFON**, and **Clear** — intersecting live SeedLink `INFO STREAMS` with FDSNWS coordinates and persisting only currently live stations in `~/Library/Application Support/SeismicMon/stations.sqlite`, filtered on the map and list by the active SeedLink host; subsequent launches load locally without connecting until you click **Connect** (`⌘R`).
+  - Lightweight layer-backed station markers with high-contrast labels, zoom & center-on-selected controls (`scope`, `+`, `-`, Reset World), 6 selectable map styles (**Muted**, **Standard**, **Dark**, **Satellite**, **Terrain**, **Ocean**) with two-tier in-memory and disk tile caching (`~/Library/Caches/SeismicMon/MapTiles`), **Stations** toggle (hides all stations except the selected one), **Faults** overlay, **Plates** (tectonic plate boundaries) overlay, live search filter, and sortable station list (Network, Station, State/Region, Country, Name, Latitude, Longitude).
   - Draggable separator between the map and waveform display.
 - **macOS Native Experience**
-  - Menu bar controls (**Connection**: Connect/Disconnect `⌘R`, Server Connection Data `⌘I`, Station Database `⌘D`, Clear Buffer `⌘L`; **Settings...** `⌘,` to edit SeedLink host/port/NSLC and theme).
+  - Menu bar controls (**Connection**: Connect/Disconnect `⌘R`, Server Connection Data `⌘I`, Station Database `⌘D`, Clear Waveform Buffer `⌘L`, Clear Map Cache; **Settings...** `⌘,` to edit SeedLink host/port/NSLC, quick endpoints for EarthScope/GEOFON/Raspberry Shake, and theme).
+  - Live **Local** and **UTC** clocks in the sidebar.
   - **Server Connection Inspector** window showing live protocol transcript and decoded packet feed.
   - **System / Dark / Light** theme selector in Settings.
   - Live **CPU%** and **Memory (MB)** telemetry via Darwin Mach APIs.

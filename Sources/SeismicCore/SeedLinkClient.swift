@@ -43,10 +43,19 @@ public struct SeedLinkStreamInfo: Hashable, Sendable {
 public final class SeedLinkClient: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.seismicmon.seedlink", qos: .userInitiated)
     private var connection: NWConnection?
+    private var webSocketTask: URLSessionWebSocketTask?
     private var receiveBuffer = Data()
     private var isCancelled = false
 
     public init() {}
+
+    /// SeedLink-over-TLS port (SeedLink v4 spec). EarthScope serves TLS SeedLink on 18500.
+    public static let tlsPort: UInt16 = 18500
+
+    static func makeParameters(port: UInt16, tcpOptions: NWProtocolTCP.Options) -> NWParameters {
+        let tls: NWProtocolTLS.Options? = (port == tlsPort) ? NWProtocolTLS.Options() : nil
+        return NWParameters(tls: tls, tcp: tcpOptions)
+    }
 
     public func stream(
         host: String,
@@ -91,24 +100,34 @@ public final class SeedLinkClient: @unchecked Sendable {
         queue.async {
             self.connection?.cancel()
             self.connection = nil
+            self.webSocketTask?.cancel(with: .normalClosure, reason: nil)
+            self.webSocketTask = nil
         }
     }
 
     /// Queries SeedLink `INFO STREAMS` to discover which stations/channels are actively streaming right now.
+    /// Tries SeedLink-over-WebSocket (`wss://<host>/seedlink`) first, falling back to TCP `host:port`.
     public static func fetchLiveStreams(host: String, port: UInt16 = 18000) async throws -> [SeedLinkStreamInfo] {
         guard let nwPort = NWEndpoint.Port(rawValue: port), !host.isEmpty else {
             throw SeedLinkError.invalidEndpoint(host, port)
         }
+
+        if let wsStreams = try? await fetchLiveStreamsWebSocket(host: host), !wsStreams.isEmpty {
+            return wsStreams
+        }
+        if port == 443 {
+            return []
+        }
+
         let client = SeedLinkClient()
         let tcpOptions = NWProtocolTCP.Options()
         tcpOptions.noDelay = true
-        let conn = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: NWParameters(tls: nil, tcp: tcpOptions))
-        defer { conn.cancel() }
-
+        let conn = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: SeedLinkClient.makeParameters(port: port, tcpOptions: tcpOptions))
         try await client.waitForReady(conn, timeoutSeconds: 10, onStatus: { _ in })
+        defer { conn.cancel() }
         try await client.sendCommand(conn, "HELLO")
         _ = try await client.readLine(conn, timeoutSeconds: 6)
-        _ = try? await client.readLine(conn, timeoutSeconds: 1.5)
+        _ = try await client.readLine(conn, timeoutSeconds: 5)
 
         try await client.sendCommand(conn, "INFO STREAMS")
         var xmlData = Data()
@@ -117,7 +136,7 @@ public final class SeedLinkClient: @unchecked Sendable {
             let header = packet.prefix(8)
             let payload = packet.dropFirst(8)
             if header.starts(with: Data("SLINFO".utf8)) {
-                xmlData.append(payload)
+                xmlData.append(extractInfoPayload(from: Data(payload)))
                 let contByte = header[header.startIndex + 7]
                 if contByte != UInt8(ascii: "*") {
                     break
@@ -127,8 +146,63 @@ public final class SeedLinkClient: @unchecked Sendable {
             }
         }
 
-        let cleanBytes = Data(xmlData.filter { $0 != 0 })
-        return SeedLinkInfoXMLParser.parseStreams(from: cleanBytes)
+        return SeedLinkInfoXMLParser.parseStreams(from: xmlData)
+    }
+
+    private static func extractInfoPayload(from mseed: Data) -> Data {
+        guard mseed.count >= 48 else { return Data() }
+        let offset = (Int(mseed[mseed.startIndex + 44]) << 8) | Int(mseed[mseed.startIndex + 45])
+        let start = (offset >= 48 && offset < mseed.count) ? offset : 56
+        return Data(mseed.dropFirst(start).filter { $0 != 0 })
+    }
+
+    private static func fetchLiveStreamsWebSocket(host: String) async throws -> [SeedLinkStreamInfo] {
+        guard let url = URL(string: "wss://\(host)/seedlink") else {
+            throw SeedLinkError.invalidEndpoint(host, 443)
+        }
+        var req = URLRequest(url: url, timeoutInterval: 15)
+        req.setValue("SeedLink3.1", forHTTPHeaderField: "Sec-WebSocket-Protocol")
+        let ws = URLSession.shared.webSocketTask(with: req)
+        ws.resume()
+        defer { ws.cancel(with: .normalClosure, reason: nil) }
+
+        try await ws.send(.string("HELLO\r\n"))
+        _ = try await ws.receive()
+
+        try await ws.send(.string("INFO STREAMS\r\n"))
+        var xmlData = Data()
+        var buffer = Data()
+        while true {
+            let msg = try await ws.receive()
+            switch msg {
+            case .data(let chunk):
+                buffer.append(chunk)
+            case .string(let str):
+                buffer.append(Data(str.utf8))
+            @unknown default:
+                break
+            }
+            var shouldStop = false
+            while buffer.count >= 520 {
+                let packet = buffer.prefix(520)
+                buffer.removeFirst(520)
+                let header = packet.prefix(8)
+                let payload = packet.dropFirst(8)
+                if header.starts(with: Data("SLINFO".utf8)) {
+                    xmlData.append(extractInfoPayload(from: Data(payload)))
+                    let contByte = header[header.startIndex + 7]
+                    if contByte != UInt8(ascii: "*") {
+                        shouldStop = true
+                        break
+                    }
+                } else {
+                    shouldStop = true
+                    break
+                }
+            }
+            if shouldStop { break }
+        }
+        return SeedLinkInfoXMLParser.parseStreams(from: xmlData)
     }
 
     // MARK: - Private Connection & Protocol Loop
@@ -150,14 +224,38 @@ public final class SeedLinkClient: @unchecked Sendable {
             throw SeedLinkError.invalidEndpoint(host, port)
         }
 
+        continuation.yield(.statusMessage("Connecting via WebSocket (wss://\(host)/seedlink)..."))
+        do {
+            try await runWebSocketStream(
+                host: host,
+                network: network,
+                station: station,
+                location: location,
+                channel: channel,
+                backfillSeconds: backfillSeconds,
+                continuation: continuation
+            )
+            return
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let err as WebSocketUnavailableError {
+            if port == 443 {
+                throw err.underlying
+            }
+            queue.sync {
+                self.webSocketTask?.cancel(with: .normalClosure, reason: nil)
+                self.webSocketTask = nil
+            }
+            continuation.yield(.statusMessage("WebSocket unavailable — connecting via TCP \(host):\(port)..."))
+        }
+
         let tcpOptions = NWProtocolTCP.Options()
         tcpOptions.noDelay = true
-        let params = NWParameters(tls: nil, tcp: tcpOptions)
+        let params = SeedLinkClient.makeParameters(port: port, tcpOptions: tcpOptions)
         let conn = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: params)
         self.connection = conn
 
-        continuation.yield(.statusMessage("Connecting to \(host):\(port)..."))
-        try await waitForReady(conn, host: host, port: port, timeoutSeconds: 20, onStatus: { msg in
+        try await waitForReady(conn, host: host, port: port, timeoutSeconds: 15, onStatus: { msg in
             continuation.yield(.statusMessage(msg))
         })
 
@@ -165,7 +263,7 @@ public final class SeedLinkClient: @unchecked Sendable {
         continuation.yield(.statusMessage("> HELLO"))
         try await sendCommand(conn, "HELLO")
         let bannerLine1 = try await readLine(conn, timeoutSeconds: 8)
-        let bannerLine2 = (try? await readLine(conn, timeoutSeconds: 2)) ?? ""
+        let bannerLine2 = try await readLine(conn, timeoutSeconds: 5)
         let banner = bannerLine2.isEmpty ? bannerLine1 : "\(bannerLine1) | \(bannerLine2)"
         continuation.yield(.statusMessage("< \(bannerLine1)"))
         if !bannerLine2.isEmpty {
@@ -242,30 +340,169 @@ public final class SeedLinkClient: @unchecked Sendable {
 
         while !Task.isCancelled && !isCancelled {
             let packet = try await readExact(conn, count: 520)
-            let header = packet.prefix(8)
-            let payload = packet.dropFirst(8)
+            try handleSeedLinkPacket(packet, infoAccumulator: &infoAccumulator, continuation: continuation)
+        }
+    }
 
-            if header.starts(with: Data("SLINFO".utf8)) {
-                infoAccumulator.append(payload)
-                let continuationByte = header[header.startIndex + 7]
-                if continuationByte != UInt8(ascii: "*") {
-                    if let xml = String(data: infoAccumulator, encoding: .utf8)?
-                        .trimmingCharacters(in: .controlCharacters.union(.whitespacesAndNewlines)) {
-                        continuation.yield(.infoXML(xml))
-                    }
-                    infoAccumulator.removeAll(keepingCapacity: true)
+    private func handleSeedLinkPacket(
+        _ packet: Data,
+        infoAccumulator: inout Data,
+        continuation: AsyncThrowingStream<SeedLinkEvent, Error>.Continuation
+    ) throws {
+        let header = packet.prefix(8)
+        let payload = packet.dropFirst(8)
+
+        if header.starts(with: Data("SLINFO".utf8)) {
+            infoAccumulator.append(payload)
+            let continuationByte = header[header.startIndex + 7]
+            if continuationByte != UInt8(ascii: "*") {
+                if let xml = String(data: infoAccumulator, encoding: .utf8)?
+                    .trimmingCharacters(in: .controlCharacters.union(.whitespacesAndNewlines)) {
+                    continuation.yield(.infoXML(xml))
                 }
-            } else if header.starts(with: Data("SL".utf8)) {
-                let seqHex = String(data: header.dropFirst(2), encoding: .ascii) ?? "000000"
-                do {
-                    let record = try MiniSEEDParser.parse(Data(payload))
-                    continuation.yield(.record(sequenceHex: seqHex, record: record))
-                } catch {
-                    continuation.yield(.statusMessage("Skipped record \(seqHex): \(error.localizedDescription)"))
+                infoAccumulator.removeAll(keepingCapacity: true)
+            }
+        } else if header.starts(with: Data("SL".utf8)) {
+            let seqHex = String(data: header.dropFirst(2), encoding: .ascii) ?? "000000"
+            do {
+                let record = try MiniSEEDParser.parse(Data(payload))
+                continuation.yield(.record(sequenceHex: seqHex, record: record))
+            } catch {
+                continuation.yield(.statusMessage("Skipped record \(seqHex): \(error.localizedDescription)"))
+            }
+        } else {
+            let headerText = String(data: header, encoding: .ascii) ?? "<binary>"
+            throw SeedLinkError.protocolError("Unexpected packet header: \(headerText)")
+        }
+    }
+
+    private struct WebSocketUnavailableError: Error {
+        let underlying: Error
+    }
+
+    private func runWebSocketStream(
+        host: String,
+        network: String,
+        station: String,
+        location: String,
+        channel: String,
+        backfillSeconds: TimeInterval,
+        continuation: AsyncThrowingStream<SeedLinkEvent, Error>.Continuation
+    ) async throws {
+        guard let url = URL(string: "wss://\(host)/seedlink") else {
+            throw WebSocketUnavailableError(underlying: SeedLinkError.invalidEndpoint(host, 443))
+        }
+        var req = URLRequest(url: url, timeoutInterval: 6)
+        req.setValue("SeedLink3.1", forHTTPHeaderField: "Sec-WebSocket-Protocol")
+        let ws = URLSession.shared.webSocketTask(with: req)
+        queue.sync { self.webSocketTask = ws }
+        ws.resume()
+
+        func wsSend(_ cmd: String) async throws {
+            try await ws.send(.string(cmd + "\r\n"))
+        }
+
+        func wsReadText() async throws -> String {
+            let msg = try await ws.receive()
+            switch msg {
+            case .data(let d):
+                return String(decoding: d, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            case .string(let s):
+                return s.trimmingCharacters(in: .whitespacesAndNewlines)
+            @unknown default:
+                return ""
+            }
+        }
+
+        let helloResp: String
+        do {
+            continuation.yield(.statusMessage("> HELLO"))
+            try await wsSend("HELLO")
+            helloResp = try await wsReadText()
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw WebSocketUnavailableError(underlying: error)
+        }
+        let helloLines = helloResp.split(whereSeparator: \.isNewline).map(String.init)
+        let banner = helloLines.joined(separator: " | ")
+        for line in helloLines {
+            continuation.yield(.statusMessage("< \(line)"))
+        }
+        continuation.yield(.connected(serverBanner: banner))
+
+        let netUpper = network.trimmingCharacters(in: .whitespaces).uppercased()
+        let staUpper = station.trimmingCharacters(in: .whitespaces).uppercased()
+        let stationCmd = "STATION \(staUpper) \(netUpper)"
+        continuation.yield(.statusMessage("> \(stationCmd)"))
+        try await wsSend(stationCmd)
+        let stationResp = try await wsReadText()
+        continuation.yield(.statusMessage("< \(stationResp)"))
+        if stationResp.hasPrefix("ERROR") {
+            throw SeedLinkError.handshakeFailed("STATION rejected: \(stationResp)")
+        }
+
+        let locTrimmed = location.trimmingCharacters(in: .whitespaces)
+        let chanUpper = channel.trimmingCharacters(in: .whitespaces).uppercased()
+        let selector = (locTrimmed.isEmpty || locTrimmed == "--") ? "\(chanUpper).D" : "\(locTrimmed)\(chanUpper).D"
+        let selectCmd = "SELECT \(selector)"
+        continuation.yield(.statusMessage("> \(selectCmd)"))
+        try await wsSend(selectCmd)
+        let selectResp = try await wsReadText()
+        continuation.yield(.statusMessage("< \(selectResp)"))
+        if selectResp.hasPrefix("ERROR") {
+            throw SeedLinkError.handshakeFailed("SELECT \(selector) rejected: \(selectResp)")
+        }
+
+        if backfillSeconds > 0 {
+            let start = Date().addingTimeInterval(-backfillSeconds)
+            let formatter = DateFormatter()
+            formatter.dateFormat = "yyyy,MM,dd,HH,mm,ss"
+            formatter.timeZone = TimeZone(secondsFromGMT: 0)
+            let timeCmd = "TIME \(formatter.string(from: start))"
+            continuation.yield(.statusMessage("> \(timeCmd)"))
+            try await wsSend(timeCmd)
+            let timeResp = try await wsReadText()
+            continuation.yield(.statusMessage("< \(timeResp)"))
+            if timeResp.hasPrefix("ERROR") {
+                continuation.yield(.statusMessage("> DATA"))
+                try await wsSend("DATA")
+                let dataResp = try await wsReadText()
+                continuation.yield(.statusMessage("< \(dataResp)"))
+                if dataResp.hasPrefix("ERROR") {
+                    throw SeedLinkError.handshakeFailed("DATA rejected: \(dataResp)")
                 }
-            } else {
-                let headerText = String(data: header, encoding: .ascii) ?? "<binary>"
-                throw SeedLinkError.protocolError("Unexpected packet header: \(headerText)")
+            }
+        } else {
+            continuation.yield(.statusMessage("> DATA"))
+            try await wsSend("DATA")
+            let dataResp = try await wsReadText()
+            continuation.yield(.statusMessage("< \(dataResp)"))
+            if dataResp.hasPrefix("ERROR") {
+                throw SeedLinkError.handshakeFailed("DATA rejected: \(dataResp)")
+            }
+        }
+
+        continuation.yield(.statusMessage("> END"))
+        try await wsSend("END")
+        continuation.yield(.statusMessage("Streaming \(netUpper).\(staUpper) (\(selector)) over WebSocket..."))
+
+        var infoAccumulator = Data()
+        var buffer = Data()
+        while !Task.isCancelled && !isCancelled {
+            let msg = try await ws.receive()
+            switch msg {
+            case .data(let chunk):
+                buffer.append(chunk)
+            case .string(let s):
+                buffer.append(Data(s.utf8))
+            @unknown default:
+                break
+            }
+            while buffer.count >= 520 {
+                let packet = Data(buffer.prefix(520))
+                buffer.removeFirst(520)
+                try handleSeedLinkPacket(packet, infoAccumulator: &infoAccumulator, continuation: continuation)
             }
         }
     }

@@ -17,7 +17,8 @@ struct StationDatabaseView: View {
             $0.network.lowercased().contains(q) ||
             $0.station.lowercased().contains(q) ||
             $0.channel.lowercased().contains(q) ||
-            $0.name.lowercased().contains(q)
+            $0.name.lowercased().contains(q) ||
+            $0.endpoint.host.lowercased().contains(q)
         }
     }
 
@@ -37,19 +38,33 @@ struct StationDatabaseView: View {
 
                 TextField("Search...", text: $sState.text)
                     .textFieldStyle(.roundedBorder)
-                    .frame(width: 200)
+                    .frame(width: 180)
+
+                if vm.isLoadingStations {
+                    ProgressView()
+                        .controlSize(.small)
+                }
 
                 Button {
-                    vm.refreshStationCatalog()
+                    vm.refreshStationCatalog(for: .earthScope)
                 } label: {
-                    if vm.isLoadingStations {
-                        ProgressView()
-                            .controlSize(.small)
-                    } else {
-                        Label("Refresh from Server", systemImage: "arrow.clockwise")
-                    }
+                    Label("Update EarthScope", systemImage: "arrow.clockwise")
                 }
                 .disabled(vm.isLoadingStations)
+
+                Button {
+                    vm.refreshStationCatalog(for: .geofon)
+                } label: {
+                    Label("Update GEOFON", systemImage: "arrow.clockwise")
+                }
+                .disabled(vm.isLoadingStations)
+
+                Button(role: .destructive) {
+                    vm.clearStationDatabase()
+                } label: {
+                    Label("Clear", systemImage: "trash")
+                }
+                .disabled(vm.stations.isEmpty || vm.isLoadingStations)
             }
 
             if filtered.isEmpty {
@@ -83,6 +98,16 @@ struct StationDatabaseView: View {
                                 .lineLimit(1)
 
                             Spacer()
+
+                            Text(st.endpoint.host.contains("geofon") ? "GEOFON" : "EarthScope")
+                                .font(.caption2.monospaced())
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(
+                                    (st.endpoint.host.contains("geofon") ? Color.orange : Color.cyan).opacity(0.15),
+                                    in: RoundedRectangle(cornerRadius: 4)
+                                )
+                                .foregroundStyle(st.endpoint.host.contains("geofon") ? .orange : .cyan)
 
                             Text(String(format: "%.2f, %.2f", st.latitude, st.longitude))
                                 .font(.system(.caption, design: .monospaced))

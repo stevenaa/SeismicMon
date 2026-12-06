@@ -34,7 +34,7 @@ final class FaultPolyline: MKPolyline {
     var isPlateBoundary: Bool = false
 }
 
-private final class MapTileCache: @unchecked Sendable {
+final class MapTileCache: @unchecked Sendable {
     static let shared = MapTileCache()
 
     private let memoryCache: NSCache<NSString, NSData> = {
@@ -69,6 +69,15 @@ private final class MapTileCache: @unchecked Sendable {
 
     func setMemoryObject(_ data: Data, forKey key: String) {
         memoryCache.setObject(data as NSData, forKey: key as NSString, cost: data.count)
+    }
+
+    func clear() {
+        memoryCache.removeAllObjects()
+        let dir = baseCacheDir
+        diskQueue.async(flags: .barrier) {
+            guard let dir else { return }
+            try? FileManager.default.removeItem(at: dir)
+        }
     }
 }
 
@@ -146,10 +155,12 @@ private struct NativeStationMKMapView: NSViewRepresentable {
     let showEarthquakes: Bool
     let selectedEarthquake: USGSEarthquake?
     let mapStyle: MapStyleOption
+    let mapCacheVersion: Int
     let showFaultLines: Bool
     let showPlateBoundaries: Bool
     @Binding var zoomCommand: MapZoomCommand?
     let onSelect: (SeismicStation) -> Void
+    let onSelectEarthquake: (USGSEarthquake) -> Void
 
     private func applyMapStyle(_ style: MapStyleOption, to mapView: MKMapView) {
         let existingTiles = mapView.overlays.compactMap { $0 as? MKTileOverlay }
@@ -162,6 +173,15 @@ private struct NativeStationMKMapView: NSViewRepresentable {
             mapView.preferredConfiguration = MKStandardMapConfiguration(emphasisStyle: .muted)
         case .standard:
             mapView.preferredConfiguration = MKStandardMapConfiguration(emphasisStyle: .default)
+        case .dark:
+            mapView.preferredConfiguration = MKStandardMapConfiguration(emphasisStyle: .muted)
+            let tile = CachedTileOverlay(
+                urlTemplate: "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}",
+                styleKey: "dark-esri"
+            )
+            tile.canReplaceMapContent = true
+            tile.maximumZ = 16
+            mapView.insertOverlay(tile, at: 0, level: .aboveLabels)
         case .satellite:
             mapView.preferredConfiguration = MKHybridMapConfiguration(elevationStyle: .realistic)
         case .terrain:
@@ -186,13 +206,14 @@ private struct NativeStationMKMapView: NSViewRepresentable {
     }
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onSelect: onSelect)
+        Coordinator(onSelect: onSelect, onSelectEarthquake: onSelectEarthquake)
     }
 
     func makeNSView(context: Context) -> MKMapView {
         let mapView = MKMapView()
         applyMapStyle(mapStyle, to: mapView)
         context.coordinator.lastMapStyle = mapStyle
+        context.coordinator.lastMapCacheVersion = mapCacheVersion
         mapView.showsZoomControls = false
         mapView.showsCompass = true
         mapView.delegate = context.coordinator
@@ -209,9 +230,11 @@ private struct NativeStationMKMapView: NSViewRepresentable {
     func updateNSView(_ nsView: MKMapView, context: Context) {
         let coord = context.coordinator
         coord.onSelect = onSelect
+        coord.onSelectEarthquake = onSelectEarthquake
 
-        if coord.lastMapStyle != mapStyle {
+        if coord.lastMapStyle != mapStyle || coord.lastMapCacheVersion != mapCacheVersion {
             coord.lastMapStyle = mapStyle
+            coord.lastMapCacheVersion = mapCacheVersion
             applyMapStyle(mapStyle, to: nsView)
         }
 
@@ -341,6 +364,7 @@ private struct NativeStationMKMapView: NSViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, MKMapViewDelegate {
         var onSelect: (SeismicStation) -> Void
+        var onSelectEarthquake: (USGSEarthquake) -> Void
         var selectedID: String?
         var lastStationsVersion: Int = -1
         var lastShowStations: Bool?
@@ -352,10 +376,12 @@ private struct NativeStationMKMapView: NSViewRepresentable {
         var lastShowFaultLines: Bool?
         var lastShowPlateBoundaries: Bool?
         var lastMapStyle: MapStyleOption?
+        var lastMapCacheVersion: Int = 0
         var annotationsByID: [String: StationAnnotation] = [:]
 
-        init(onSelect: @escaping (SeismicStation) -> Void) {
+        init(onSelect: @escaping (SeismicStation) -> Void, onSelectEarthquake: @escaping (USGSEarthquake) -> Void) {
             self.onSelect = onSelect
+            self.onSelectEarthquake = onSelectEarthquake
         }
 
         func mapView(_ mapView: MKMapView, viewFor annotation: any MKAnnotation) -> MKAnnotationView? {
@@ -367,7 +393,7 @@ private struct NativeStationMKMapView: NSViewRepresentable {
                 view.canShowCallout = true
                 view.wantsLayer = true
                 let mag = quakeAnn.quake.magnitude
-                let size = CGFloat(min(22.0, max(8.0, 6.0 + mag * 2.4)))
+                let size = CGFloat(min(26.0, max(12.0, 9.0 + mag * 2.8)))
                 view.frame = CGRect(x: 0, y: 0, width: size, height: size)
                 view.layer?.sublayers?.forEach { $0.removeFromSuperlayer() }
                 view.layer?.cornerRadius = size * 0.5
@@ -379,11 +405,33 @@ private struct NativeStationMKMapView: NSViewRepresentable {
                 } else if mag >= 2.0 {
                     color = .systemYellow
                 } else {
-                    color = NSColor.systemRed.withAlphaComponent(0.70)
+                    color = NSColor.systemRed.withAlphaComponent(0.75)
                 }
-                view.layer?.backgroundColor = color.withAlphaComponent(0.82).cgColor
-                view.layer?.borderColor = NSColor.white.withAlphaComponent(0.9).cgColor
-                view.layer?.borderWidth = mag >= 4.0 ? 2.0 : 1.0
+                view.layer?.backgroundColor = color.withAlphaComponent(0.88).cgColor
+                view.layer?.borderColor = NSColor.white.withAlphaComponent(0.92).cgColor
+                view.layer?.borderWidth = mag >= 4.0 ? 2.0 : 1.2
+
+                let wavePath = CGMutablePath()
+                let midY = size * 0.5
+                wavePath.move(to: CGPoint(x: size * 0.14, y: midY))
+                wavePath.addLine(to: CGPoint(x: size * 0.28, y: midY))
+                wavePath.addLine(to: CGPoint(x: size * 0.36, y: size * 0.36))
+                wavePath.addLine(to: CGPoint(x: size * 0.45, y: size * 0.78))
+                wavePath.addLine(to: CGPoint(x: size * 0.56, y: size * 0.18))
+                wavePath.addLine(to: CGPoint(x: size * 0.66, y: size * 0.70))
+                wavePath.addLine(to: CGPoint(x: size * 0.74, y: size * 0.42))
+                wavePath.addLine(to: CGPoint(x: size * 0.80, y: midY))
+                wavePath.addLine(to: CGPoint(x: size * 0.86, y: midY))
+
+                let waveLayer = CAShapeLayer()
+                waveLayer.path = wavePath
+                waveLayer.strokeColor = NSColor.white.cgColor
+                waveLayer.fillColor = nil
+                waveLayer.lineWidth = max(1.2, size * 0.085)
+                waveLayer.lineCap = .round
+                waveLayer.lineJoin = .round
+                view.layer?.addSublayer(waveLayer)
+
                 view.zPriority = mag >= 4.5 ? .max : .defaultUnselected
                 return view
             }
@@ -435,8 +483,12 @@ private struct NativeStationMKMapView: NSViewRepresentable {
         }
 
         func mapView(_ mapView: MKMapView, didSelect view: MKAnnotationView) {
-            guard let stAnn = view.annotation as? StationAnnotation else { return }
-            onSelect(stAnn.station)
+            if let stAnn = view.annotation as? StationAnnotation {
+                onSelect(stAnn.station)
+            } else if let quakeAnn = view.annotation as? EarthquakeAnnotation {
+                lastEarthquakeID = quakeAnn.quake.id
+                onSelectEarthquake(quakeAnn.quake)
+            }
         }
 
         func mapView(_ mapView: MKMapView, rendererFor overlay: any MKOverlay) -> MKOverlayRenderer {
@@ -496,11 +548,15 @@ struct StationMapView: View {
                     showEarthquakes: vm.showEarthquakes,
                     selectedEarthquake: vm.selectedEarthquake,
                     mapStyle: vm.mapStyle,
+                    mapCacheVersion: vm.mapCacheVersion,
                     showFaultLines: vm.showFaultLines,
                     showPlateBoundaries: vm.showPlateBoundaries,
                     zoomCommand: $zState.pendingCommand,
                     onSelect: { st in
                         vm.selectStation(st)
+                    },
+                    onSelectEarthquake: { quake in
+                        vm.selectedEarthquake = quake
                     }
                 )
 
@@ -610,30 +666,26 @@ struct StationMapView: View {
                         .help("Choose map style")
 
                         Spacer()
-
-                        Button {
-                            vm.refreshStationCatalog()
-                        } label: {
-                            if vm.isLoadingStations {
-                                ProgressView()
-                                    .controlSize(.small)
-                                    .padding(.horizontal, 6)
-                            } else {
-                                Label("Load All Live Stations", systemImage: "arrow.clockwise")
-                                    .font(.caption)
-                            }
-                        }
-                        .buttonStyle(.bordered)
-                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 7))
-                        .disabled(vm.isLoadingStations)
                     }
                     .padding(10)
 
+                    if let quake = vm.selectedEarthquake {
+                        HStack {
+                            earthquakeInfoCard(quake)
+                            Spacer()
+                        }
+                        .padding(.horizontal, 10)
+                    }
+
                     Spacer()
 
-                    // Bottom-left Layer Toggles + Bottom-right Center / Zoom controls
+                    // Bottom-left Legend & Layer Toggles + Bottom-right Center / Zoom controls
                     HStack(alignment: .bottom) {
-                        HStack(spacing: 6) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            if vm.showEarthquakes {
+                                earthquakeMagnitudeLegend
+                            }
+                            HStack(spacing: 6) {
                             Button {
                                 vm.showStationsOnMap.toggle()
                             } label: {
@@ -670,13 +722,14 @@ struct StationMapView: View {
                             Button {
                                 vm.showEarthquakes.toggle()
                             } label: {
-                                Label("Quakes", systemImage: "exclamationmark.circle")
+                                Label("Quakes", systemImage: "waveform.path.ecg")
                                     .font(.caption)
                             }
                             .buttonStyle(.bordered)
                             .tint(vm.showEarthquakes ? .red : .secondary)
                             .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 7))
                             .help("Show or hide 24-hour USGS earthquakes on map")
+                        }
                         }
                         .padding(10)
 
@@ -741,6 +794,101 @@ struct StationMapView: View {
         .overlay(
             RoundedRectangle(cornerRadius: 10)
                 .stroke(Color.primary.opacity(0.14), lineWidth: 1)
+        )
+    }
+
+    private var earthquakeMagnitudeLegend: some View {
+        HStack(spacing: 10) {
+            Text("Mag:")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.secondary)
+            legendItem(label: "<2.0", size: 11, color: .red.opacity(0.75))
+            legendItem(label: "2.0–3.4", size: 13, color: .yellow)
+            legendItem(label: "3.5–4.9", size: 15, color: .orange)
+            legendItem(label: "5.0+", size: 17, color: .red)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 7))
+        .overlay(
+            RoundedRectangle(cornerRadius: 7)
+                .stroke(Color.primary.opacity(0.14), lineWidth: 0.5)
+        )
+    }
+
+    private func legendItem(label: String, size: CGFloat, color: Color) -> some View {
+        HStack(spacing: 4) {
+            ZStack {
+                Circle()
+                    .fill(color.opacity(0.88))
+                    .overlay(Circle().stroke(Color.white.opacity(0.92), lineWidth: size >= 15 ? 1.5 : 1.0))
+                Image(systemName: "waveform.path.ecg")
+                    .font(.system(size: size * 0.52, weight: .bold))
+                    .foregroundStyle(.white)
+            }
+            .frame(width: size, height: size)
+            Text(label)
+                .font(.system(size: 10, design: .monospaced))
+                .foregroundStyle(.primary)
+        }
+    }
+
+    private func earthquakeInfoCard(_ quake: USGSEarthquake) -> some View {
+        let magColor: Color = quake.magnitude >= 5.0 ? .red : (quake.magnitude >= 3.5 ? .orange : .yellow)
+        let latDir = quake.latitude >= 0 ? "N" : "S"
+        let lonDir = quake.longitude >= 0 ? "E" : "W"
+
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 8) {
+                Text(String(format: "M%.1f", quake.magnitude))
+                    .font(.system(.caption, design: .monospaced).bold())
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(magColor.opacity(0.22), in: RoundedRectangle(cornerRadius: 4))
+                    .foregroundStyle(magColor)
+
+                Text(quake.place)
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(2)
+
+                Spacer(minLength: 4)
+
+                Button {
+                    vm.selectedEarthquake = nil
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("Dismiss earthquake info")
+            }
+
+            HStack(spacing: 10) {
+                Text(quake.time.formatted(date: .abbreviated, time: .shortened))
+                Text("•")
+                Text(String(format: "%.1f km deep", quake.depthKm))
+            }
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+
+            HStack(spacing: 10) {
+                Text(String(format: "%.2f° %@, %.2f° %@", abs(quake.latitude), latDir, abs(quake.longitude), lonDir))
+                    .font(.system(.caption2, design: .monospaced))
+                    .foregroundStyle(.secondary)
+
+                if let url = quake.url {
+                    Spacer(minLength: 4)
+                    Link("USGS ↗", destination: url)
+                        .font(.caption2.weight(.medium))
+                }
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: 320, alignment: .leading)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 9))
+        .overlay(
+            RoundedRectangle(cornerRadius: 9)
+                .stroke(magColor.opacity(0.35), lineWidth: 1)
         )
     }
 

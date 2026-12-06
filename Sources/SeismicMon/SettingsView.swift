@@ -21,8 +21,7 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                     ForEach(SeedLinkEndpoint.allEndpoints) { endpoint in
                         Button(endpoint.host) {
-                            vm.host = endpoint.host
-                            vm.portString = String(endpoint.port)
+                            vm.selectEndpoint(endpoint)
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
@@ -56,6 +55,8 @@ struct SettingsView: View {
                 Spacer()
                 Button("Apply") {
                     vm.saveState()
+                    vm.selectDefaultStationForActiveHost()
+                    vm.refreshCatalogIfNeededForActiveHost()
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.cyan)

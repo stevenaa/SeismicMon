@@ -61,13 +61,27 @@ public final class StationDatabase: @unchecked Sendable {
         }
     }
 
-    public func replaceStations(_ stations: [SeismicStation]) {
+    public func clearStations() {
+        replaceStations([])
+    }
+
+    public func replaceStations(_ stations: [SeismicStation], forHost host: String? = nil) {
         queue.sync {
             guard let db = openDatabase() else { return }
             defer { sqlite3_close(db) }
 
             sqlite3_exec(db, "BEGIN TRANSACTION;", nil, nil, nil)
-            sqlite3_exec(db, "DELETE FROM stations;", nil, nil, nil)
+            if let host, !host.isEmpty {
+                var delStmt: OpaquePointer?
+                if sqlite3_prepare_v2(db, "DELETE FROM stations WHERE lower(host) = lower(?);", -1, &delStmt, nil) == SQLITE_OK {
+                    let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+                    sqlite3_bind_text(delStmt, 1, host, -1, transient)
+                    sqlite3_step(delStmt)
+                }
+                sqlite3_finalize(delStmt)
+            } else {
+                sqlite3_exec(db, "DELETE FROM stations;", nil, nil, nil)
+            }
 
             let insertSQL = """
             INSERT OR REPLACE INTO stations

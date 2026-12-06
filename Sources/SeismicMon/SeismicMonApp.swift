@@ -67,6 +67,10 @@ struct SeismicMonApp: App {
                     viewModel.clearBuffer()
                 }
                 .keyboardShortcut("l", modifiers: .command)
+
+                Button("Clear Map Cache") {
+                    viewModel.clearMapCache()
+                }
             }
         }
 

@@ -41,6 +41,10 @@ struct ContentView: View {
 
             Divider()
 
+            ClockPanelView()
+
+            Divider()
+
             // Telemetry
             VStack(alignment: .leading, spacing: 6) {
                 Text("TELEMETRY")
@@ -479,5 +483,71 @@ struct ContentView: View {
         if mag >= 3.5 { return .orange }
         if mag >= 2.0 { return .yellow }
         return .cyan
+    }
+}
+
+private struct ClockPanelView: View {
+    private static let localTimeFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        return f
+    }()
+
+    private static let localDateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "MMM d"
+        return f
+    }()
+
+    private static let utcTimeFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        f.timeZone = TimeZone(secondsFromGMT: 0)
+        return f
+    }()
+
+    private static let utcDateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "MMM d"
+        f.timeZone = TimeZone(secondsFromGMT: 0)
+        return f
+    }()
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1.0)) { context in
+            let now = context.date
+            let tzAbbr = TimeZone.current.abbreviation(for: now) ?? "LOC"
+
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("LOCAL (\(tzAbbr))")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.secondary)
+                    Text(Self.localTimeFormatter.string(from: now))
+                        .font(.system(.subheadline, design: .monospaced).bold())
+                        .monospacedDigit()
+                    Text(Self.localDateFormatter.string(from: now))
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                Divider()
+                    .frame(height: 36)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("UTC")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.cyan)
+                    Text(Self.utcTimeFormatter.string(from: now))
+                        .font(.system(.subheadline, design: .monospaced).bold())
+                        .monospacedDigit()
+                    Text(Self.utcDateFormatter.string(from: now))
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
     }
 }

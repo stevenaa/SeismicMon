@@ -30,8 +30,15 @@ public struct SeedLinkEndpoint: Hashable, Identifiable, Sendable {
         port: 18000
     )
 
+    public static let geofon = SeedLinkEndpoint(
+        name: "GEOFON (GFZ Potsdam)",
+        host: "geofon.gfz-potsdam.de",
+        port: 18000
+    )
+
     public static let allEndpoints: [SeedLinkEndpoint] = [
         .earthScope,
+        .geofon,
         .raspberryShake
     ]
 }
@@ -94,6 +101,11 @@ public struct StationPreset: Hashable, Identifiable, Sendable {
             network: "US", station: "MVCO", location: "00", channel: "BHZ",
             title: "Mesa Verde (MVCO)", region: "Colorado, USA",
             endpoint: .earthScope
+        ),
+        StationPreset(
+            network: "GE", station: "RGN", location: "", channel: "HHZ",
+            title: "Ruegen 100Hz (GE.RGN)", region: "Germany · GEOFON",
+            endpoint: .geofon
         )
     ]
 }
