@@ -158,6 +158,11 @@ public final class WaveformBuffer: @unchecked Sendable {
         Array(samplesSlice(inWindow: seconds))
     }
 
+    public var triggerStatus: (staLtaRatio: Double, isTriggered: Bool) {
+        let ratio = lta > 1e-6 ? (sta / lta) : 1.0
+        return (ratio, isTriggered)
+    }
+
     public func stats(inWindow seconds: TimeInterval) -> WaveformStats {
         let windowSamples = samplesSlice(inWindow: seconds)
         guard !windowSamples.isEmpty else { return .empty }

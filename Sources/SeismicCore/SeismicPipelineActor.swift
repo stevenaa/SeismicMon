@@ -206,7 +206,8 @@ public actor SeismicPipelineActor {
             filteredSamples = filteredWithWarmup[filteredWithWarmup.endIndex...]
         }
 
-        let stats = computeStats(for: filteredSamples, baseStats: buffer.stats(inWindow: windowSeconds))
+        let trigStatus = buffer.triggerStatus
+        let stats = computeStats(for: filteredSamples, staLtaRatio: trigStatus.staLtaRatio, isTriggered: trigStatus.isTriggered)
         let triggers = buffer.triggerEvents
 
         let displaySamples: [WaveformSample]
@@ -303,7 +304,7 @@ public actor SeismicPipelineActor {
         )
     }
 
-    private func computeStats(for samples: ArraySlice<WaveformSample>, baseStats: WaveformStats) -> WaveformStats {
+    private func computeStats(for samples: ArraySlice<WaveformSample>, staLtaRatio: Double, isTriggered: Bool) -> WaveformStats {
         guard !samples.isEmpty else { return .empty }
         var minV = Double.infinity
         var maxV = -Double.infinity
@@ -327,8 +328,8 @@ public actor SeismicPipelineActor {
             maxValue: maxV,
             meanValue: mean,
             rmsValue: rms,
-            staLtaRatio: baseStats.staLtaRatio,
-            isTriggered: baseStats.isTriggered
+            staLtaRatio: staLtaRatio,
+            isTriggered: isTriggered
         )
     }
 

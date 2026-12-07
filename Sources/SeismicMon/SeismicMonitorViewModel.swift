@@ -1235,17 +1235,57 @@ public final class SeismicMonitorViewModel {
                 guard let self else { break }
                 let win = self.timeWindow.rawValue
                 let fMode = self.filterMode
-                let wantSpec = false
-                let fftSize = self.spectrogramFFTSize.rawValue
-                let specAuto = self.spectrogramAutoScale
-                let specSens = self.spectrogramSensitivity
-                if let snap = await self.pipeline.tickPlayout(speedMultiplier: 1.0, windowSeconds: win, filterMode: fMode, includeSpectrogram: wantSpec, spectrogramFFTSize: fftSize, spectrogramAutoScale: specAuto, spectrogramSensitivity: specSens) {
-                    self.applySnapshot(snap)
-                }
-                for slot in self.activeExtraSlots {
-                    if let snap = await slot.pipeline.tickPlayout(speedMultiplier: 1.0, windowSeconds: win, filterMode: slot.filterMode, includeSpectrogram: false) {
-                        self.applySlotSnapshot(snap, to: slot)
+                let activeSlots = self.activeExtraSlots
+                let maxPts = activeSlots.count > 1 ? 1024 : 2048
+                let primaryPipe = self.pipeline
+                let slotEntries = activeSlots.map { ($0, $0.pipeline, $0.filterMode) }
+
+                let (primarySnap, slotSnaps) = await withTaskGroup(
+                    of: (Int, WaveformSnapshot?).self,
+                    returning: (WaveformSnapshot?, [(TrackedStationSlot, WaveformSnapshot)]).self
+                ) { group in
+                    group.addTask {
+                        let snap = await primaryPipe.tickPlayout(
+                            speedMultiplier: 1.0,
+                            windowSeconds: win,
+                            filterMode: fMode,
+                            includeSpectrogram: false,
+                            maxDisplayPoints: maxPts
+                        )
+                        return (0, snap)
                     }
+                    for (slot, pipe, slotFilter) in slotEntries {
+                        let idx = slot.index
+                        group.addTask {
+                            let snap = await pipe.tickPlayout(
+                                speedMultiplier: 1.0,
+                                windowSeconds: win,
+                                filterMode: slotFilter,
+                                includeSpectrogram: false,
+                                maxDisplayPoints: maxPts
+                            )
+                            return (idx, snap)
+                        }
+                    }
+
+                    var pSnap: WaveformSnapshot?
+                    var extras: [(TrackedStationSlot, WaveformSnapshot)] = []
+                    for await (idx, snap) in group {
+                        guard let snap else { continue }
+                        if idx == 0 {
+                            pSnap = snap
+                        } else if let slot = slotEntries.first(where: { $0.0.index == idx })?.0 {
+                            extras.append((slot, snap))
+                        }
+                    }
+                    return (pSnap, extras)
+                }
+
+                if let primarySnap {
+                    self.applySnapshot(primarySnap)
+                }
+                for (slot, snap) in slotSnaps {
+                    self.applySlotSnapshot(snap, to: slot)
                 }
                 try? await Task.sleep(nanoseconds: tickNs)
             }

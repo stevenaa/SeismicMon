@@ -4,6 +4,87 @@ import MetalKit
 import SwiftUI
 import SeismicCore
 
+@MainActor
+private final class SharedMetalWaveformContext {
+    static let shared = SharedMetalWaveformContext()
+
+    var device: MTLDevice?
+    var commandQueue: MTLCommandQueue?
+    var pipelineState: MTLRenderPipelineState?
+    private var didStartSetup = false
+    private var waiters: [(MTLDevice, MTLCommandQueue?, MTLRenderPipelineState?) -> Void] = []
+
+    private static let shaderSource = """
+    #include <metal_stdlib>
+    using namespace metal;
+
+    struct VertexIn {
+        float2 position;
+        float4 color;
+    };
+
+    struct VertexOut {
+        float4 position [[position]];
+        float4 color;
+    };
+
+    vertex VertexOut vertex_main(const device VertexIn* vertices [[buffer(0)]], uint vid [[vertex_id]]) {
+        VertexOut out;
+        out.position = float4(vertices[vid].position, 0.0, 1.0);
+        out.color = vertices[vid].color;
+        return out;
+    }
+
+    fragment float4 fragment_main(VertexOut in [[stage_in]]) {
+        return in.color;
+    }
+    """
+
+    func prepare(_ completion: @escaping (MTLDevice, MTLCommandQueue?, MTLRenderPipelineState?) -> Void) {
+        if let device {
+            completion(device, commandQueue, pipelineState)
+            return
+        }
+        waiters.append(completion)
+        guard !didStartSetup else { return }
+        didStartSetup = true
+
+        let source = Self.shaderSource
+        Task.detached(priority: .userInitiated) {
+            guard let dev = MTLCreateSystemDefaultDevice() else { return }
+            let queue = dev.makeCommandQueue()
+            let compiled: MTLRenderPipelineState? = {
+                do {
+                    let library = try dev.makeLibrary(source: source, options: nil)
+                    let desc = MTLRenderPipelineDescriptor()
+                    desc.vertexFunction = library.makeFunction(name: "vertex_main")
+                    desc.fragmentFunction = library.makeFunction(name: "fragment_main")
+                    desc.colorAttachments[0].pixelFormat = .bgra8Unorm
+                    desc.colorAttachments[0].isBlendingEnabled = true
+                    desc.colorAttachments[0].sourceRGBBlendFactor = .sourceAlpha
+                    desc.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
+                    desc.colorAttachments[0].sourceAlphaBlendFactor = .one
+                    desc.colorAttachments[0].destinationAlphaBlendFactor = .oneMinusSourceAlpha
+                    return try dev.makeRenderPipelineState(descriptor: desc)
+                } catch {
+                    return nil
+                }
+            }()
+            await MainActor.run {
+                let ctx = SharedMetalWaveformContext.shared
+                ctx.device = dev
+                ctx.commandQueue = queue
+                ctx.pipelineState = compiled
+                let pending = ctx.waiters
+                ctx.waiters.removeAll()
+                for cb in pending {
+                    cb(dev, queue, compiled)
+                }
+            }
+        }
+    }
+}
+
 struct MetalVertex {
     var position: SIMD2<Float>
     var color: SIMD4<Float>
@@ -68,33 +149,6 @@ struct MetalSeismogramView: NSViewRepresentable {
         private var traceVertices: [MetalVertex] = []
         private var reusableTraceBuffer: MTLBuffer?
         private var reusableBufferCapacity: Int = 0
-        private var didStartAsyncSetup = false
-
-        private static let shaderSource = """
-        #include <metal_stdlib>
-        using namespace metal;
-
-        struct VertexIn {
-            float2 position;
-            float4 color;
-        };
-
-        struct VertexOut {
-            float4 position [[position]];
-            float4 color;
-        };
-
-        vertex VertexOut vertex_main(const device VertexIn* vertices [[buffer(0)]], uint vid [[vertex_id]]) {
-            VertexOut out;
-            out.position = float4(vertices[vid].position, 0.0, 1.0);
-            out.color = vertices[vid].color;
-            return out;
-        }
-
-        fragment float4 fragment_main(VertexOut in [[stage_in]]) {
-            return in.color;
-        }
-        """
 
         override init() {
             super.init()
@@ -106,41 +160,14 @@ struct MetalSeismogramView: NSViewRepresentable {
                 view.device = dev
                 return
             }
-            guard !didStartAsyncSetup else { return }
-            didStartAsyncSetup = true
-
-            // Initialize Metal device and compile shaders off the main thread for instant app launch.
-            let source = Self.shaderSource
-            Task.detached(priority: .userInitiated) { [weak self] in
-                guard let dev = MTLCreateSystemDefaultDevice() else { return }
-                let queue = dev.makeCommandQueue()
-                let compiledPipeline: MTLRenderPipelineState? = {
-                    do {
-                        let library = try dev.makeLibrary(source: source, options: nil)
-                        let desc = MTLRenderPipelineDescriptor()
-                        desc.vertexFunction = library.makeFunction(name: "vertex_main")
-                        desc.fragmentFunction = library.makeFunction(name: "fragment_main")
-                        desc.colorAttachments[0].pixelFormat = .bgra8Unorm
-                        desc.colorAttachments[0].isBlendingEnabled = true
-                        desc.colorAttachments[0].sourceRGBBlendFactor = .sourceAlpha
-                        desc.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
-                        desc.colorAttachments[0].sourceAlphaBlendFactor = .one
-                        desc.colorAttachments[0].destinationAlphaBlendFactor = .oneMinusSourceAlpha
-                        return try dev.makeRenderPipelineState(descriptor: desc)
-                    } catch {
-                        return nil
-                    }
-                }()
-
-                await MainActor.run {
-                    guard let self else { return }
-                    self.device = dev
-                    self.commandQueue = queue
-                    self.pipelineState = compiledPipeline
-                    if let view = self.attachedView {
-                        view.device = dev
-                        view.setNeedsDisplay(view.bounds)
-                    }
+            SharedMetalWaveformContext.shared.prepare { [weak self] dev, queue, compiled in
+                guard let self else { return }
+                self.device = dev
+                self.commandQueue = queue
+                self.pipelineState = compiled
+                if let view = self.attachedView {
+                    view.device = dev
+                    view.setNeedsDisplay(view.bounds)
                 }
             }
         }
