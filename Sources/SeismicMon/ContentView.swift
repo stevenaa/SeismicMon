@@ -6,8 +6,10 @@ struct ContentView: View {
 
     var body: some View {
         HSplitView {
-            sidebar
-                .frame(minWidth: 270, idealWidth: 295, maxWidth: 340)
+            if vm.showSidebar {
+                sidebar
+                    .frame(minWidth: 270, idealWidth: 295, maxWidth: 340)
+            }
             mainDetail
                 .frame(minWidth: 640, maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -19,28 +21,6 @@ struct ContentView: View {
 
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 14) {
-            // Selected Station summary
-            VStack(alignment: .leading, spacing: 6) {
-                Text("SELECTED STATION")
-                    .font(.caption.bold())
-                    .foregroundStyle(.secondary)
-
-                Text(vm.activeStreamTitle)
-                    .font(.system(.title3, design: .monospaced).bold())
-                    .foregroundStyle(.primary)
-
-                Text(vm.selectedStationName)
-                    .font(.subheadline)
-                    .foregroundStyle(.cyan)
-                    .lineLimit(2)
-
-                Text("\(vm.host):\(vm.portString)")
-                    .font(.system(.caption, design: .monospaced))
-                    .foregroundStyle(.secondary)
-            }
-
-            Divider()
-
             ClockPanelView()
 
             Divider()
@@ -211,8 +191,8 @@ struct ContentView: View {
                         Circle()
                             .fill(statusColor)
                             .frame(width: 9, height: 9)
-                        Text(vm.activeStreamTitle)
-                            .font(.title3.bold().monospaced())
+                        Text(vm.connectionState.label)
+                            .font(.subheadline.weight(.semibold))
                     }
                     if !vm.serverBanner.isEmpty {
                         Text(vm.serverBanner)
@@ -237,26 +217,42 @@ struct ContentView: View {
                 .pickerStyle(.segmented)
                 .frame(width: 210)
 
-                Picker("Filter", selection: $vm.filterMode) {
-                    ForEach(SeismicFilterMode.allCases) { opt in
-                        Text(opt.rawValue).tag(opt)
-                    }
-                }
-                .frame(width: 155)
-                .help("Station-aware Butterworth filter (Auto selects by channel type, or choose Off)")
-
                 Toggle("Demean", isOn: $vm.demean)
                     .toggleStyle(.checkbox)
 
                 Toggle("Auto Scale", isOn: $vm.autoScale)
                     .toggleStyle(.checkbox)
 
+                Toggle("Sidebar", isOn: $vm.showSidebar)
+                    .toggleStyle(.checkbox)
+
                 Toggle("Map", isOn: $vm.showStationMap)
                     .toggleStyle(.checkbox)
 
-                Toggle("2nd", isOn: $vm.secondStationEnabled)
-                    .toggleStyle(.checkbox)
-                    .help("Track and display a second seismic station simultaneously")
+                Picker("Stations", selection: $vm.trackedStationCount) {
+                    ForEach(1...6, id: \.self) { count in
+                        Text("\(count) \(count == 1 ? "Station" : "Stations")").tag(count)
+                    }
+                }
+                .frame(width: 112)
+                .help("Track 1 to 6 seismic stations simultaneously")
+
+                let isExpanded = !vm.showSidebar && !vm.showStationMap
+                Button {
+                    if isExpanded {
+                        vm.showSidebar = true
+                        vm.showStationMap = true
+                    } else {
+                        vm.showSidebar = false
+                        vm.showStationMap = false
+                    }
+                } label: {
+                    Image(systemName: isExpanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                        .font(.caption)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help(isExpanded ? "Restore Sidebar & Map" : "Expand Waveforms to Fill Window")
             }
 
             if let alertQuake = vm.activeEarthquakeAlert {
@@ -324,50 +320,22 @@ struct ContentView: View {
                 }
             }
 
-            // Station Map + Movable Separator + Main Seismogram Canvas
+            // Station Map (left) + Native Splitter + Waveform Windows (right)
             if vm.showStationMap {
-                GeometryReader { geo in
-                    let maxMapH = max(120, geo.size.height - 160)
-                    let clampedMapH = min(max(100, vm.mapHeight), maxMapH)
+                HSplitView {
+                    StationMapView(vm: vm)
+                        .frame(minWidth: 260, idealWidth: 380, maxWidth: 680, maxHeight: .infinity)
+                        .clipped()
 
-                    VStack(spacing: 0) {
-                        StationMapView(vm: vm)
-                            .frame(height: clampedMapH)
-
-                        // Draggable horizontal separator handle
-                        ZStack {
-                            Color.clear
-                                .frame(height: 12)
-                            Capsule()
-                                .fill(Color.secondary.opacity(0.45))
-                                .frame(width: 44, height: 4)
-                        }
-                        .contentShape(Rectangle())
-                        .onHover { hovering in
-                            if hovering {
-                                NSCursor.resizeUpDown.push()
-                            } else {
-                                NSCursor.pop()
-                            }
-                        }
-                        .gesture(
-                            DragGesture(minimumDistance: 1)
-                                .onChanged { value in
-                                    let next = clampedMapH + value.translation.height
-                                    vm.mapHeight = min(max(100, next), maxMapH)
-                                }
-                                .onEnded { _ in
-                                    vm.saveState()
-                                }
-                        )
-
-                        waveformStack()
-                    }
-                }
-            } else {
-                GeometryReader { _ in
                     waveformStack()
+                        .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
+                        .clipped()
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                waveformStack()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .clipped()
             }
 
             // Compact Log Footer
@@ -392,7 +360,64 @@ struct ContentView: View {
 
     @ViewBuilder
     private func waveformStack() -> some View {
+        if vm.trackedStationCount <= 2 {
+            VStack(spacing: 0) {
+                primaryWaveformPane
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                ForEach(vm.activeExtraSlots) { slot in
+                    extraWaveformPane(slot)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+        } else {
+            GeometryReader { geo in
+                let count = CGFloat(max(1, vm.trackedStationCount))
+                let totalSpacing = CGFloat(max(0, vm.trackedStationCount - 1)) * 6
+                let slotHeight = max(120, (geo.size.height - totalSpacing) / count)
+                ScrollView {
+                    LazyVStack(spacing: 6) {
+                        primaryWaveformPane
+                            .frame(height: slotHeight)
+                        ForEach(vm.activeExtraSlots) { slot in
+                            extraWaveformPane(slot)
+                                .frame(height: slotHeight)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var primaryWaveformPane: some View {
         VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(statusColor)
+                    .frame(width: 7, height: 7)
+                Text(vm.trackedStationCount > 1 ? "#1: \(vm.activeStreamTitle)" : vm.activeStreamTitle)
+                    .font(.system(.caption, design: .monospaced).bold())
+                    .foregroundStyle(.cyan)
+                Text(vm.selectedStationName)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer()
+                Text("\(vm.connectionState.label) · \(vm.packetCount) pkts · \(vm.activeFilterLabel) · STA/LTA \(String(format: "%.2f", vm.stats.staLtaRatio))")
+                    .font(.system(.caption2, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                Picker("Filter", selection: $vm.filterMode) {
+                    ForEach(SeismicFilterMode.allCases) { opt in
+                        Text(opt.rawValue).tag(opt)
+                    }
+                }
+                .labelsHidden()
+                .controlSize(.mini)
+                .frame(width: 118)
+                .help("Butterworth filter for Station #1")
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+
             SeismogramCanvasView(
                 samples: vm.visibleSamples,
                 stats: vm.stats,
@@ -403,38 +428,53 @@ struct ContentView: View {
                 manualHalfRange: vm.manualHalfRange
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
 
-            if vm.secondStationEnabled {
-                HStack(spacing: 8) {
-                    Circle()
-                        .fill(statusColor(for: vm.secondConnectionState))
-                        .frame(width: 7, height: 7)
-                    Text("2ND: \(vm.secondActiveStreamTitle)")
-                        .font(.system(.caption, design: .monospaced).bold())
-                        .foregroundStyle(.green)
-                    Text(vm.secondStationName)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                    Spacer()
-                    Text("\(vm.secondConnectionState.label) · \(vm.secondPacketCount) pkts · STA/LTA \(String(format: "%.2f", vm.secondStats.staLtaRatio))")
-                        .font(.system(.caption2, design: .monospaced))
-                        .foregroundStyle(.secondary)
+    private func extraWaveformPane(_ slot: TrackedStationSlot) -> some View {
+        let accent = vm.slotColor(for: slot.index)
+        return VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(statusColor(for: slot.connectionState))
+                    .frame(width: 7, height: 7)
+                Text("#\(slot.index + 1): \(slot.activeStreamTitle)")
+                    .font(.system(.caption, design: .monospaced).bold())
+                    .foregroundStyle(accent)
+                Text(slot.stationName)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer()
+                Text("\(slot.connectionState.label) · \(slot.packetCount) pkts · \(slot.activeFilterLabel) · STA/LTA \(String(format: "%.2f", slot.stats.staLtaRatio))")
+                    .font(.system(.caption2, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                Picker("Filter", selection: Binding(
+                    get: { slot.filterMode },
+                    set: { vm.setSlotFilter(slot, mode: $0) }
+                )) {
+                    ForEach(SeismicFilterMode.allCases) { opt in
+                        Text(opt.rawValue).tag(opt)
+                    }
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-
-                SeismogramCanvasView(
-                    samples: vm.secondVisibleSamples,
-                    stats: vm.secondStats,
-                    triggerEvents: vm.secondTriggerEvents,
-                    timeWindow: vm.timeWindow.rawValue,
-                    demean: vm.demean,
-                    autoScale: vm.autoScale,
-                    manualHalfRange: vm.manualHalfRange
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .labelsHidden()
+                .controlSize(.mini)
+                .frame(width: 118)
+                .help("Butterworth filter for Station #\(slot.index + 1)")
             }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+
+            SeismogramCanvasView(
+                samples: slot.visibleSamples,
+                stats: slot.stats,
+                triggerEvents: slot.triggerEvents,
+                timeWindow: vm.timeWindow.rawValue,
+                demean: vm.demean,
+                autoScale: vm.autoScale,
+                manualHalfRange: vm.manualHalfRange
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 

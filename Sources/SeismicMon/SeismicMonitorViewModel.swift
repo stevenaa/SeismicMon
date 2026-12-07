@@ -5,6 +5,78 @@ import Observation
 import SeismicCore
 import SwiftUI
 
+public struct SavedExtraSlot: Codable, Sendable {
+    public let index: Int
+    public var host: String
+    public var portString: String
+    public var network: String
+    public var station: String
+    public var location: String
+    public var channel: String
+    public var stationName: String
+    public var stationID: String?
+    public var filterModeRaw: String?
+}
+
+@MainActor
+@Observable
+public final class TrackedStationSlot: Identifiable {
+    public let index: Int // 1...7 (represents stations #2..#8)
+    public nonisolated var id: Int { index }
+
+    public var host: String
+    public var portString: String
+    public var network: String
+    public var station: String
+    public var location: String
+    public var channel: String
+    public var stationName: String
+    public var stationID: String?
+    public var filterMode: SeismicFilterMode = .auto
+
+    public var connectionState: ConnectionState = .disconnected
+    public var packetCount: Int = 0
+    public var sampleRate: Double = 0
+    public var encodingName: String = "—"
+    public var activeFilterLabel: String = "Auto"
+    public var latencySeconds: Double?
+    public var visibleSamples: [WaveformSample] = []
+    public var stats: WaveformStats = .empty
+    public var triggerEvents: [SeismicTriggerEvent] = []
+
+    let pipeline = SeismicPipelineActor()
+    var seedLinkClient: SeedLinkClient?
+    var streamTask: Task<Void, Never>?
+    var streamGeneration: Int = 0
+
+    public var activeStreamTitle: String {
+        let loc = location.trimmingCharacters(in: .whitespaces)
+        let locDisplay = loc.isEmpty ? "--" : loc
+        return "\(network.uppercased()).\(station.uppercased()).\(locDisplay).\(channel.uppercased())"
+    }
+
+    public init(
+        index: Int,
+        host: String = SeedLinkEndpoint.earthScope.host,
+        portString: String = "18000",
+        network: String = "IU",
+        station: String = "COLA",
+        location: String = "00",
+        channel: String = "BHZ",
+        stationName: String = "Select Station"
+    ) {
+        self.index = index
+        self.host = host
+        self.portString = portString
+        self.network = network
+        self.station = station
+        self.location = location
+        self.channel = channel
+        self.stationName = stationName
+        self.stationID = "\(network).\(station).\(location).\(channel)"
+    }
+}
+
 public enum ConnectionState: Equatable, Sendable {
     case disconnected
     case connecting
@@ -183,6 +255,7 @@ public final class SeismicMonitorViewModel {
     public var stationSortAscending: Bool = true { didSet { saveState(); rebuildDisplayedStations() } }
     public var showStationList: Bool = false { didSet { saveState() } }
     public var isLoadingStations: Bool = false
+    public var showSidebar: Bool = true { didSet { saveState() } }
     public var showStationMap: Bool = true { didSet { saveState() } }
     public var showStationsOnMap: Bool = true { didSet { saveState() } }
     public var showSpectrogram: Bool = true { didSet { saveState(); refreshVisibleState() } }
@@ -196,51 +269,66 @@ public final class SeismicMonitorViewModel {
     public var mapStyle: MapStyleOption = .mutedStandard { didSet { saveState() } }
     public var mapCacheVersion: Int = 0
     public var mapHeight: CGFloat = 240
+    public var mapWidth: CGFloat = 380
 
     // Display configuration
     public var appTheme: AppThemeOption = .dark { didSet { saveState(); applyAppAppearance() } }
     public var timeWindow: TimeWindowOption = .fiveMinutes { didSet { saveState() } }
-    public var filterMode: SeismicFilterMode = .auto { didSet { saveState(); refreshVisibleState() } }
+    public var filterMode: SeismicFilterMode = .auto { didSet { saveState(); refreshPrimaryVisibleState() } }
     public var demean: Bool = true { didSet { saveState() } }
     public var autoScale: Bool = true { didSet { saveState() } }
     public var manualHalfRange: Double = 2000 { didSet { saveState() } }
 
-    // Second station tracking
-    public var secondStationEnabled: Bool = false {
+    // Multi-station tracking (1 to 6 stations)
+    public var trackedStationCount: Int = 1 {
         didSet {
+            let clamped = min(6, max(1, trackedStationCount))
+            if clamped != trackedStationCount {
+                trackedStationCount = clamped
+                return
+            }
+            if activeTargetSlotIndex >= trackedStationCount {
+                activeTargetSlotIndex = 0
+            }
             saveState()
-            if !secondStationEnabled {
-                assigningSecondStation = false
-                stopSecondLiveSeedLink()
-            } else if connectionState.isActive && !secondConnectionState.isActive {
-                startSecondLiveSeedLink()
+            for slot in extraSlots {
+                if slot.index < trackedStationCount {
+                    if connectionState.isActive && !slot.connectionState.isActive {
+                        startSlotLiveSeedLink(slot)
+                    }
+                } else if slot.connectionState.isActive {
+                    stopSlotLiveSeedLink(slot)
+                }
             }
         }
     }
-    public var assigningSecondStation: Bool = false
-    public var secondHost: String = SeedLinkEndpoint.earthScope.host { didSet { saveState() } }
-    public var secondPortString: String = "18000" { didSet { saveState() } }
-    public var secondNetwork: String = "IU" { didSet { saveState() } }
-    public var secondStation: String = "COLA" { didSet { saveState() } }
-    public var secondLocation: String = "00" { didSet { saveState() } }
-    public var secondChannel: String = "BHZ" { didSet { saveState() } }
-    public var secondStationName: String = "College Outpost, Alaska, USA" { didSet { saveState() } }
-    public var secondStationID: String? = "IU.COLA.00.BHZ" { didSet { saveState() } }
+    public var activeTargetSlotIndex: Int = 0
+    public let extraSlots: [TrackedStationSlot] = [
+        TrackedStationSlot(index: 1, network: "IU", station: "COLA", location: "00", channel: "BHZ", stationName: "College Outpost, Alaska"),
+        TrackedStationSlot(index: 2, network: "IU", station: "HRV", location: "00", channel: "BHZ", stationName: "Oak Ridge, Massachusetts"),
+        TrackedStationSlot(index: 3, network: "IU", station: "KONO", location: "00", channel: "BHZ", stationName: "Kongsberg, Norway"),
+        TrackedStationSlot(index: 4, network: "IU", station: "TATO", location: "00", channel: "BHZ", stationName: "Taipei, Taiwan"),
+        TrackedStationSlot(index: 5, network: "US", station: "MVCO", location: "00", channel: "BHZ", stationName: "Mesa Verde, Colorado"),
+        TrackedStationSlot(index: 6, host: SeedLinkEndpoint.geofon.host, network: "GE", station: "RGN", location: "", channel: "HHZ", stationName: "Ruegen, Germany"),
+        TrackedStationSlot(index: 7, network: "IU", station: "ANMO", location: "00", channel: "BHZ", stationName: "Albuquerque, New Mexico")
+    ]
 
-    public private(set) var secondConnectionState: ConnectionState = .disconnected
-    public private(set) var secondPacketCount: Int = 0
-    public private(set) var secondSampleRate: Double = 0
-    public private(set) var secondEncodingName: String = "—"
-    public private(set) var secondActiveFilterLabel: String = "Auto"
-    public private(set) var secondLatencySeconds: Double?
-    public private(set) var secondVisibleSamples: [WaveformSample] = []
-    public private(set) var secondStats: WaveformStats = .empty
-    public private(set) var secondTriggerEvents: [SeismicTriggerEvent] = []
+    public var activeExtraSlots: [TrackedStationSlot] {
+        Array(extraSlots.prefix(max(0, trackedStationCount - 1)))
+    }
 
-    private let secondPipeline = SeismicPipelineActor()
-    private var secondSeedLinkClient: SeedLinkClient?
-    private var secondStreamTask: Task<Void, Never>?
-    private var secondStreamGeneration: Int = 0
+    public func slotColor(for index: Int) -> Color {
+        switch index {
+        case 0: return .cyan
+        case 1: return .green
+        case 2: return .orange
+        case 3: return .purple
+        case 4: return .pink
+        case 5: return .yellow
+        case 6: return .mint
+        default: return .indigo
+        }
+    }
 
     // Live state
     public private(set) var connectionState: ConnectionState = .disconnected
@@ -304,6 +392,7 @@ public final class SeismicMonitorViewModel {
         static let stationSortOption = "seismicmon.stationSortOption"
         static let stationSortAscending = "seismicmon.stationSortAscending"
         static let showStationList = "seismicmon.showStationList"
+        static let showSidebar = "seismicmon.showSidebar"
         static let showStationMap = "seismicmon.showStationMap"
         static let showStationsOnMap = "seismicmon.showStationsOnMap"
         static let showSpectrogram = "seismicmon.showSpectrogram"
@@ -318,6 +407,7 @@ public final class SeismicMonitorViewModel {
         static let useSatelliteMap = "seismicmon.useSatelliteMap"
         static let mapStyle = "seismicmon.mapStyle"
         static let mapHeight = "seismicmon.mapHeight"
+        static let mapWidth = "seismicmon.mapWidth"
         static let appTheme = "seismicmon.appTheme"
         static let timeWindow = "seismicmon.timeWindow"
         static let filterMode = "seismicmon.filterMode"
@@ -326,14 +416,8 @@ public final class SeismicMonitorViewModel {
         static let manualHalfRange = "seismicmon.manualHalfRange"
         static let wasStreaming = "seismicmon.wasStreaming"
         static let secondStationEnabled = "seismicmon.secondStationEnabled"
-        static let secondHost = "seismicmon.secondHost"
-        static let secondPort = "seismicmon.secondPort"
-        static let secondNetwork = "seismicmon.secondNetwork"
-        static let secondStation = "seismicmon.secondStation"
-        static let secondLocation = "seismicmon.secondLocation"
-        static let secondChannel = "seismicmon.secondChannel"
-        static let secondStationName = "seismicmon.secondStationName"
-        static let secondStationID = "seismicmon.secondStationID"
+        static let trackedStationCount = "seismicmon.trackedStationCount"
+        static let extraSlots = "seismicmon.extraSlots"
     }
 
     public init() {
@@ -396,6 +480,7 @@ public final class SeismicMonitorViewModel {
         defaults.set(stationSortOption.rawValue, forKey: StateKeys.stationSortOption)
         defaults.set(stationSortAscending, forKey: StateKeys.stationSortAscending)
         defaults.set(showStationList, forKey: StateKeys.showStationList)
+        defaults.set(showSidebar, forKey: StateKeys.showSidebar)
         defaults.set(showStationMap, forKey: StateKeys.showStationMap)
         defaults.set(showStationsOnMap, forKey: StateKeys.showStationsOnMap)
         defaults.set(showSpectrogram, forKey: StateKeys.showSpectrogram)
@@ -409,21 +494,31 @@ public final class SeismicMonitorViewModel {
         defaults.set(earthquakeMinMagnitude.rawValue, forKey: StateKeys.earthquakeMinMagnitude)
         defaults.set(mapStyle.rawValue, forKey: StateKeys.mapStyle)
         defaults.set(Double(mapHeight), forKey: StateKeys.mapHeight)
+        defaults.set(Double(mapWidth), forKey: StateKeys.mapWidth)
         defaults.set(appTheme.rawValue, forKey: StateKeys.appTheme)
         defaults.set(timeWindow.rawValue, forKey: StateKeys.timeWindow)
         defaults.set(filterMode.rawValue, forKey: StateKeys.filterMode)
         defaults.set(demean, forKey: StateKeys.demean)
         defaults.set(autoScale, forKey: StateKeys.autoScale)
         defaults.set(manualHalfRange, forKey: StateKeys.manualHalfRange)
-        defaults.set(secondStationEnabled, forKey: StateKeys.secondStationEnabled)
-        defaults.set(secondHost, forKey: StateKeys.secondHost)
-        defaults.set(secondPortString, forKey: StateKeys.secondPort)
-        defaults.set(secondNetwork, forKey: StateKeys.secondNetwork)
-        defaults.set(secondStation, forKey: StateKeys.secondStation)
-        defaults.set(secondLocation, forKey: StateKeys.secondLocation)
-        defaults.set(secondChannel, forKey: StateKeys.secondChannel)
-        defaults.set(secondStationName, forKey: StateKeys.secondStationName)
-        defaults.set(secondStationID, forKey: StateKeys.secondStationID)
+        defaults.set(trackedStationCount, forKey: StateKeys.trackedStationCount)
+        let savedSlots = extraSlots.map {
+            SavedExtraSlot(
+                index: $0.index,
+                host: $0.host,
+                portString: $0.portString,
+                network: $0.network,
+                station: $0.station,
+                location: $0.location,
+                channel: $0.channel,
+                stationName: $0.stationName,
+                stationID: $0.stationID,
+                filterModeRaw: $0.filterMode.rawValue
+            )
+        }
+        if let encoded = try? JSONEncoder().encode(savedSlots) {
+            defaults.set(encoded, forKey: StateKeys.extraSlots)
+        }
         if let wasStreamingOverride {
             defaults.set(wasStreamingOverride, forKey: StateKeys.wasStreaming)
         }
@@ -458,6 +553,9 @@ public final class SeismicMonitorViewModel {
         }
         if defaults.object(forKey: StateKeys.showStationList) != nil {
             showStationList = defaults.bool(forKey: StateKeys.showStationList)
+        }
+        if defaults.object(forKey: StateKeys.showSidebar) != nil {
+            showSidebar = defaults.bool(forKey: StateKeys.showSidebar)
         }
         if defaults.object(forKey: StateKeys.showStationMap) != nil {
             showStationMap = defaults.bool(forKey: StateKeys.showStationMap)
@@ -510,6 +608,10 @@ public final class SeismicMonitorViewModel {
         if savedMapH >= 100 {
             mapHeight = CGFloat(savedMapH)
         }
+        let savedMapW = defaults.double(forKey: StateKeys.mapWidth)
+        if savedMapW >= 200 {
+            mapWidth = CGFloat(savedMapW)
+        }
         if let rawTheme = defaults.string(forKey: StateKeys.appTheme),
            let themeOpt = AppThemeOption(rawValue: rawTheme) {
             appTheme = themeOpt
@@ -532,27 +634,29 @@ public final class SeismicMonitorViewModel {
         if savedRange >= 50 {
             manualHalfRange = savedRange
         }
-        if defaults.object(forKey: StateKeys.secondStationEnabled) != nil {
-            secondStationEnabled = defaults.bool(forKey: StateKeys.secondStationEnabled)
+        if defaults.object(forKey: StateKeys.trackedStationCount) != nil {
+            trackedStationCount = min(6, max(1, defaults.integer(forKey: StateKeys.trackedStationCount)))
+        } else if defaults.bool(forKey: StateKeys.secondStationEnabled) {
+            trackedStationCount = 2
         }
-        if let v = defaults.string(forKey: StateKeys.secondHost), !v.isEmpty { secondHost = v }
-        if let v = defaults.string(forKey: StateKeys.secondPort), !v.isEmpty { secondPortString = v }
-        if let v = defaults.string(forKey: StateKeys.secondNetwork), !v.isEmpty { secondNetwork = v }
-        if let v = defaults.string(forKey: StateKeys.secondStation), !v.isEmpty { secondStation = v }
-        if defaults.object(forKey: StateKeys.secondLocation) != nil {
-            secondLocation = defaults.string(forKey: StateKeys.secondLocation) ?? ""
+        if let data = defaults.data(forKey: StateKeys.extraSlots),
+           let decoded = try? JSONDecoder().decode([SavedExtraSlot].self, from: data) {
+            for item in decoded {
+                if let slot = extraSlots.first(where: { $0.index == item.index }) {
+                    slot.host = item.host
+                    slot.portString = item.portString
+                    slot.network = item.network
+                    slot.station = item.station
+                    slot.location = item.location
+                    slot.channel = item.channel
+                    slot.stationName = item.stationName
+                    slot.stationID = item.stationID
+                    if let raw = item.filterModeRaw, let mode = SeismicFilterMode(rawValue: raw) {
+                        slot.filterMode = mode
+                    }
+                }
+            }
         }
-        if let v = defaults.string(forKey: StateKeys.secondChannel), !v.isEmpty { secondChannel = v }
-        if let v = defaults.string(forKey: StateKeys.secondStationName), !v.isEmpty { secondStationName = v }
-        if defaults.object(forKey: StateKeys.secondStationID) != nil {
-            secondStationID = defaults.string(forKey: StateKeys.secondStationID)
-        }
-    }
-
-    public var secondActiveStreamTitle: String {
-        let loc = secondLocation.trimmingCharacters(in: .whitespaces)
-        let locDisplay = loc.isEmpty ? "--" : loc
-        return "\(secondNetwork.uppercased()).\(secondStation.uppercased()).\(locDisplay).\(secondChannel.uppercased())"
     }
 
     public var activeStreamTitle: String {
@@ -562,8 +666,8 @@ public final class SeismicMonitorViewModel {
     }
 
     public func selectStation(_ st: SeismicStation) {
-        if secondStationEnabled && assigningSecondStation {
-            selectSecondStation(st)
+        if activeTargetSlotIndex > 0, activeTargetSlotIndex < trackedStationCount {
+            assignStation(st, toSlotIndex: activeTargetSlotIndex)
             return
         }
         selectedStationID = st.id
@@ -576,17 +680,19 @@ public final class SeismicMonitorViewModel {
         selectedStationName = st.name
     }
 
-    public func selectSecondStation(_ st: SeismicStation) {
-        secondStationID = st.id
-        secondHost = st.endpoint.host
-        secondPortString = String(st.endpoint.port)
-        secondNetwork = st.network
-        secondStation = st.station
-        secondLocation = st.location
-        secondChannel = st.channel
-        secondStationName = st.name
-        if secondStationEnabled && connectionState.isActive {
-            startSecondLiveSeedLink()
+    public func assignStation(_ st: SeismicStation, toSlotIndex slotIndex: Int) {
+        guard let slot = extraSlots.first(where: { $0.index == slotIndex }) else { return }
+        slot.stationID = st.id
+        slot.host = st.endpoint.host
+        slot.portString = String(st.endpoint.port)
+        slot.network = st.network
+        slot.station = st.station
+        slot.location = st.location
+        slot.channel = st.channel
+        slot.stationName = st.name
+        saveState()
+        if slot.index < trackedStationCount && connectionState.isActive {
+            startSlotLiveSeedLink(slot)
         }
     }
 
@@ -838,12 +944,14 @@ public final class SeismicMonitorViewModel {
 
         Task {
             await pipeline.reset()
-            await secondPipeline.reset()
+            for slot in extraSlots {
+                await slot.pipeline.reset()
+            }
         }
 
         startLiveSeedLink()
-        if secondStationEnabled {
-            startSecondLiveSeedLink()
+        for slot in activeExtraSlots {
+            startSlotLiveSeedLink(slot)
         }
         startPlayoutLoop()
         saveState(wasStreamingOverride: true)
@@ -856,7 +964,9 @@ public final class SeismicMonitorViewModel {
         streamTask = nil
         seedLinkClient?.disconnect()
         seedLinkClient = nil
-        stopSecondLiveSeedLink()
+        for slot in extraSlots {
+            stopSlotLiveSeedLink(slot)
+        }
         saveState(wasStreamingOverride: false)
         if case .error = connectionState {
             // keep error visible until next connect
@@ -870,12 +980,16 @@ public final class SeismicMonitorViewModel {
         spectrogram = .empty
         stats = .empty
         triggerEvents = []
-        secondVisibleSamples = []
-        secondStats = .empty
-        secondTriggerEvents = []
+        for slot in extraSlots {
+            slot.visibleSamples = []
+            slot.stats = .empty
+            slot.triggerEvents = []
+        }
         Task {
             await pipeline.reset()
-            await secondPipeline.reset()
+            for slot in extraSlots {
+                await slot.pipeline.reset()
+            }
         }
     }
 
@@ -1029,49 +1143,49 @@ public final class SeismicMonitorViewModel {
         await pipeline.enqueue(record)
     }
 
-    private func stopSecondLiveSeedLink() {
-        secondStreamGeneration &+= 1
-        secondStreamTask?.cancel()
-        secondStreamTask = nil
-        secondSeedLinkClient?.disconnect()
-        secondSeedLinkClient = nil
-        secondConnectionState = .disconnected
+    private func stopSlotLiveSeedLink(_ slot: TrackedStationSlot) {
+        slot.streamGeneration &+= 1
+        slot.streamTask?.cancel()
+        slot.streamTask = nil
+        slot.seedLinkClient?.disconnect()
+        slot.seedLinkClient = nil
+        slot.connectionState = .disconnected
     }
 
-    private func startSecondLiveSeedLink() {
-        stopSecondLiveSeedLink()
-        guard let port = UInt16(secondPortString.trimmingCharacters(in: .whitespaces)),
-              !secondHost.trimmingCharacters(in: .whitespaces).isEmpty else {
-            secondConnectionState = .error("Invalid 2nd station host or port")
+    private func startSlotLiveSeedLink(_ slot: TrackedStationSlot) {
+        stopSlotLiveSeedLink(slot)
+        guard let port = UInt16(slot.portString.trimmingCharacters(in: .whitespaces)),
+              !slot.host.trimmingCharacters(in: .whitespaces).isEmpty else {
+            slot.connectionState = .error("Invalid host or port")
             return
         }
 
-        secondVisibleSamples = []
-        secondStats = .empty
-        secondTriggerEvents = []
-        secondPacketCount = 0
-        secondSampleRate = 0
-        secondEncodingName = "—"
-        secondLatencySeconds = nil
+        slot.visibleSamples = []
+        slot.stats = .empty
+        slot.triggerEvents = []
+        slot.packetCount = 0
+        slot.sampleRate = 0
+        slot.encodingName = "—"
+        slot.latencySeconds = nil
 
-        secondStreamGeneration &+= 1
-        let gen = secondStreamGeneration
-        secondConnectionState = .connecting
+        slot.streamGeneration &+= 1
+        let gen = slot.streamGeneration
+        slot.connectionState = .connecting
 
         let client = SeedLinkClient()
-        self.secondSeedLinkClient = client
-        let net = secondNetwork
-        let sta = secondStation
-        let loc = secondLocation
-        let chan = secondChannel
-        let activeHost = secondHost.trimmingCharacters(in: .whitespaces)
+        slot.seedLinkClient = client
+        let net = slot.network
+        let sta = slot.station
+        let loc = slot.location
+        let chan = slot.channel
+        let activeHost = slot.host.trimmingCharacters(in: .whitespaces)
 
         Task {
-            await secondPipeline.reset()
+            await slot.pipeline.reset()
         }
 
-        secondStreamTask = Task { [weak self] in
-            guard let self else { return }
+        slot.streamTask = Task { [weak self, weak slot] in
+            guard let self, let slot else { return }
             do {
                 let events = client.stream(
                     host: activeHost,
@@ -1083,31 +1197,31 @@ public final class SeismicMonitorViewModel {
                     backfillSeconds: 120
                 )
                 for try await event in events {
-                    if Task.isCancelled || self.secondStreamGeneration != gen { break }
+                    if Task.isCancelled || slot.streamGeneration != gen { break }
                     switch event {
                     case .connected:
-                        self.secondConnectionState = .streaming
+                        slot.connectionState = .streaming
                     case .record(let seqHex, let record):
-                        if self.secondConnectionState != .streaming {
-                            self.secondConnectionState = .streaming
+                        if slot.connectionState != .streaming {
+                            slot.connectionState = .streaming
                         }
                         self.recordPacketMetadata(sequenceHex: seqHex, record: record, packetBytes: 520)
-                        await self.secondPipeline.enqueue(record)
+                        await slot.pipeline.enqueue(record)
                     case .infoXML, .statusMessage:
                         break
                     }
                 }
-                if !Task.isCancelled && self.secondStreamGeneration == gen && self.secondConnectionState.isActive {
-                    self.secondConnectionState = .disconnected
+                if !Task.isCancelled && slot.streamGeneration == gen && slot.connectionState.isActive {
+                    slot.connectionState = .disconnected
                 }
             } catch is CancellationError {
-                if self.secondStreamGeneration == gen {
-                    self.secondConnectionState = .disconnected
+                if slot.streamGeneration == gen {
+                    slot.connectionState = .disconnected
                 }
             } catch {
-                if self.secondStreamGeneration == gen {
-                    self.secondConnectionState = .error(error.localizedDescription)
-                    self.appendLog("2nd station error: \(error.localizedDescription)")
+                if slot.streamGeneration == gen {
+                    slot.connectionState = .error(error.localizedDescription)
+                    self.appendLog("Station #\(slot.index + 1) error: \(error.localizedDescription)")
                 }
             }
         }
@@ -1128,12 +1242,32 @@ public final class SeismicMonitorViewModel {
                 if let snap = await self.pipeline.tickPlayout(speedMultiplier: 1.0, windowSeconds: win, filterMode: fMode, includeSpectrogram: wantSpec, spectrogramFFTSize: fftSize, spectrogramAutoScale: specAuto, spectrogramSensitivity: specSens) {
                     self.applySnapshot(snap)
                 }
-                if self.secondStationEnabled,
-                   let snap2 = await self.secondPipeline.tickPlayout(speedMultiplier: 1.0, windowSeconds: win, filterMode: fMode, includeSpectrogram: false) {
-                    self.applySecondSnapshot(snap2)
+                for slot in self.activeExtraSlots {
+                    if let snap = await slot.pipeline.tickPlayout(speedMultiplier: 1.0, windowSeconds: win, filterMode: slot.filterMode, includeSpectrogram: false) {
+                        self.applySlotSnapshot(snap, to: slot)
+                    }
                 }
                 try? await Task.sleep(nanoseconds: tickNs)
             }
+        }
+    }
+
+    public func setSlotFilter(_ slot: TrackedStationSlot, mode: SeismicFilterMode) {
+        slot.filterMode = mode
+        saveState()
+        let win = timeWindow.rawValue
+        Task {
+            let snap = await slot.pipeline.snapshot(windowSeconds: win, filterMode: mode, includeSpectrogram: false)
+            self.applySlotSnapshot(snap, to: slot)
+        }
+    }
+
+    public func refreshPrimaryVisibleState() {
+        let win = timeWindow.rawValue
+        let fMode = filterMode
+        Task {
+            let snap = await pipeline.snapshot(windowSeconds: win, filterMode: fMode, includeSpectrogram: false)
+            self.applySnapshot(snap)
         }
     }
 
@@ -1144,26 +1278,26 @@ public final class SeismicMonitorViewModel {
         let fftSize = spectrogramFFTSize.rawValue
         let specAuto = spectrogramAutoScale
         let specSens = spectrogramSensitivity
-        let includeSecond = secondStationEnabled
+        let activeSlots = activeExtraSlots
         Task {
             let snap = await pipeline.snapshot(windowSeconds: win, filterMode: fMode, includeSpectrogram: wantSpec, spectrogramFFTSize: fftSize, spectrogramAutoScale: specAuto, spectrogramSensitivity: specSens)
             self.applySnapshot(snap)
-            if includeSecond {
-                let snap2 = await secondPipeline.snapshot(windowSeconds: win, filterMode: fMode, includeSpectrogram: false)
-                self.applySecondSnapshot(snap2)
+            for slot in activeSlots {
+                let snap2 = await slot.pipeline.snapshot(windowSeconds: win, filterMode: slot.filterMode, includeSpectrogram: false)
+                self.applySlotSnapshot(snap2, to: slot)
             }
         }
     }
 
-    private func applySecondSnapshot(_ snap: WaveformSnapshot) {
-        secondPacketCount = snap.packetCount
-        secondSampleRate = snap.sampleRate
-        secondEncodingName = snap.encodingName
-        secondActiveFilterLabel = snap.activeFilterLabel
-        secondLatencySeconds = snap.latencySeconds
-        secondVisibleSamples = snap.samples
-        secondStats = snap.stats
-        secondTriggerEvents = snap.triggerEvents
+    private func applySlotSnapshot(_ snap: WaveformSnapshot, to slot: TrackedStationSlot) {
+        slot.packetCount = snap.packetCount
+        slot.sampleRate = snap.sampleRate
+        slot.encodingName = snap.encodingName
+        slot.activeFilterLabel = snap.activeFilterLabel
+        slot.latencySeconds = snap.latencySeconds
+        slot.visibleSamples = snap.samples
+        slot.stats = snap.stats
+        slot.triggerEvents = snap.triggerEvents
     }
 
     private func applySnapshot(_ snap: WaveformSnapshot) {

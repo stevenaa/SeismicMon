@@ -51,28 +51,34 @@ struct SettingsView: View {
                 .pickerStyle(.segmented)
             }
 
-            Section("2nd Station Tracking") {
-                Toggle("Enable 2nd Station", isOn: $vm.secondStationEnabled)
+            Section("Multi-Station Tracking (Up to 6)") {
+                Stepper("Tracked Stations: \(vm.trackedStationCount)", value: $vm.trackedStationCount, in: 1...6)
 
-                if vm.secondStationEnabled {
-                    HStack(spacing: 8) {
-                        TextField("Host", text: $vm.secondHost)
-                            .textFieldStyle(.roundedBorder)
-                        TextField("Port", text: $vm.secondPortString)
-                            .textFieldStyle(.roundedBorder)
-                            .frame(width: 80)
+                if vm.trackedStationCount > 1 {
+                    ForEach(vm.activeExtraSlots) { slot in
+                        @Bindable var bSlot = slot
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Station #\(slot.index + 1) · \(slot.activeStreamTitle)")
+                                .font(.caption.bold())
+                                .foregroundStyle(vm.slotColor(for: slot.index))
+
+                            HStack(spacing: 8) {
+                                TextField("Host", text: $bSlot.host)
+                                    .textFieldStyle(.roundedBorder)
+                                TextField("Port", text: $bSlot.portString)
+                                    .textFieldStyle(.roundedBorder)
+                                    .frame(width: 80)
+                            }
+
+                            HStack(spacing: 10) {
+                                labeledField("Network", text: $bSlot.network)
+                                labeledField("Station", text: $bSlot.station)
+                                labeledField("Location", text: $bSlot.location)
+                                labeledField("Channel", text: $bSlot.channel)
+                            }
+                        }
+                        .padding(.vertical, 4)
                     }
-
-                    HStack(spacing: 10) {
-                        labeledField("Network", text: $vm.secondNetwork)
-                        labeledField("Station", text: $vm.secondStation)
-                        labeledField("Location", text: $vm.secondLocation)
-                        labeledField("Channel", text: $vm.secondChannel)
-                    }
-
-                    Text("2nd selector: \(vm.secondActiveStreamTitle)")
-                        .font(.system(.caption, design: .monospaced))
-                        .foregroundStyle(.secondary)
                 }
             }
 

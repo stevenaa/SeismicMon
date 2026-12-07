@@ -150,7 +150,7 @@ private struct NativeStationMKMapView: NSViewRepresentable {
     let stationsVersion: Int
     let showStations: Bool
     let selectedID: String?
-    let secondSelectedID: String?
+    let extraSelectedSlots: [String: Int]
     let earthquakes: [USGSEarthquake]
     let earthquakesVersion: Int
     let showEarthquakes: Bool
@@ -262,33 +262,36 @@ private struct NativeStationMKMapView: NSViewRepresentable {
         // Fast O(1) skip when neither stations nor visibility nor selection (when hiding others) changed
         let needsStationRebuild = coord.lastStationsVersion != stationsVersion
             || coord.lastShowStations != showStations
-            || (!showStations && (coord.selectedID != selectedID || coord.secondSelectedID != secondSelectedID))
+            || (!showStations && (coord.selectedID != selectedID || coord.extraSelectedSlots != extraSelectedSlots))
         if needsStationRebuild {
             coord.lastStationsVersion = stationsVersion
             coord.lastShowStations = showStations
             coord.selectedID = selectedID
-            coord.secondSelectedID = secondSelectedID
+            coord.extraSelectedSlots = extraSelectedSlots
             let existingStationAnns = nsView.annotations.compactMap { $0 as? StationAnnotation }
             nsView.removeAnnotations(existingStationAnns)
             let visibleStations: [SeismicStation]
             if showStations {
                 visibleStations = stations
             } else {
-                visibleStations = stations.filter { $0.id == selectedID || $0.id == secondSelectedID }
+                visibleStations = stations.filter { $0.id == selectedID || extraSelectedSlots[$0.id] != nil }
             }
             let annotations = visibleStations.map { StationAnnotation(station: $0) }
             coord.annotationsByID = Dictionary(uniqueKeysWithValues: annotations.map { ($0.station.id, $0) })
             if !annotations.isEmpty {
                 nsView.addAnnotations(annotations)
             }
-        } else if coord.selectedID != selectedID || coord.secondSelectedID != secondSelectedID {
+        } else if coord.selectedID != selectedID || coord.extraSelectedSlots != extraSelectedSlots {
             let oldID = coord.selectedID
-            let oldSecondID = coord.secondSelectedID
+            let oldExtras = coord.extraSelectedSlots
             coord.selectedID = selectedID
-            coord.secondSelectedID = secondSelectedID
-            for id in [oldID, oldSecondID, selectedID, secondSelectedID].compactMap({ $0 }) {
+            coord.extraSelectedSlots = extraSelectedSlots
+            var changedIDs = Set(oldExtras.keys).union(extraSelectedSlots.keys)
+            if let oldID { changedIDs.insert(oldID) }
+            if let selectedID { changedIDs.insert(selectedID) }
+            for id in changedIDs {
                 if let ann = coord.annotationsByID[id], let view = nsView.view(for: ann) {
-                    coord.styleAnnotationView(view, isSelected: id == selectedID, isSecond: id == secondSelectedID)
+                    coord.styleAnnotationView(view, isSelected: id == selectedID, extraSlotIndex: extraSelectedSlots[id])
                 }
             }
         }
@@ -365,7 +368,7 @@ private struct NativeStationMKMapView: NSViewRepresentable {
         var onSelect: (SeismicStation) -> Void
         var onSelectEarthquake: (USGSEarthquake) -> Void
         var selectedID: String?
-        var secondSelectedID: String?
+        var extraSelectedSlots: [String: Int] = [:]
         var lastStationsVersion: Int = -1
         var lastShowStations: Bool?
         var lastEarthquakesVersion: Int = -1
@@ -443,12 +446,24 @@ private struct NativeStationMKMapView: NSViewRepresentable {
             view.annotation = stAnn
             view.canShowCallout = true
             view.wantsLayer = true
-            styleAnnotationView(view, isSelected: stAnn.station.id == selectedID, isSecond: stAnn.station.id == secondSelectedID)
+            styleAnnotationView(view, isSelected: stAnn.station.id == selectedID, extraSlotIndex: extraSelectedSlots[stAnn.station.id])
             return view
         }
 
-        func styleAnnotationView(_ view: MKAnnotationView, isSelected: Bool, isSecond: Bool = false) {
-            let highlighted = isSelected || isSecond
+        private func slotNSColor(for index: Int) -> NSColor {
+            switch index {
+            case 1: return .systemGreen
+            case 2: return .systemOrange
+            case 3: return .systemPurple
+            case 4: return .systemPink
+            case 5: return .systemYellow
+            case 6: return .systemMint
+            default: return .systemIndigo
+            }
+        }
+
+        func styleAnnotationView(_ view: MKAnnotationView, isSelected: Bool, extraSlotIndex: Int? = nil) {
+            let highlighted = isSelected || extraSlotIndex != nil
             let dotSize: CGFloat = highlighted ? 14 : 9
             let labelW: CGFloat = 68
             let labelH: CGFloat = 13
@@ -458,7 +473,7 @@ private struct NativeStationMKMapView: NSViewRepresentable {
 
             view.layer?.sublayers?.forEach { $0.removeFromSuperlayer() }
 
-            let accentColor: NSColor = isSelected ? .systemTeal : (isSecond ? .systemGreen : .systemOrange)
+            let accentColor: NSColor = isSelected ? .systemTeal : (extraSlotIndex.map(slotNSColor) ?? .systemOrange)
             let dotLayer = CALayer()
             dotLayer.frame = CGRect(x: (labelW - dotSize) * 0.5, y: totalH - dotSize, width: dotSize, height: dotSize)
             dotLayer.cornerRadius = dotSize * 0.5
@@ -545,7 +560,10 @@ struct StationMapView: View {
                     stationsVersion: vm.displayedStationsVersion,
                     showStations: vm.showStationsOnMap,
                     selectedID: vm.selectedStationID,
-                    secondSelectedID: vm.secondStationEnabled ? vm.secondStationID : nil,
+                    extraSelectedSlots: Dictionary(
+                        vm.activeExtraSlots.compactMap { slot in slot.stationID.map { ($0, slot.index) } },
+                        uniquingKeysWith: { first, _ in first }
+                    ),
                     earthquakes: vm.filteredEarthquakes,
                     earthquakesVersion: vm.earthquakesVersion,
                     showEarthquakes: vm.showEarthquakes,
@@ -573,7 +591,7 @@ struct StationMapView: View {
                             TextField("Filter stations (e.g. ANMO, CA, IU)...", text: $vm.stationSearchText)
                                 .textFieldStyle(.plain)
                                 .font(.caption)
-                                .frame(width: 180)
+                                .frame(minWidth: 70, idealWidth: 130, maxWidth: 180)
                             if !vm.stationSearchText.isEmpty {
                                 Button {
                                     vm.stationSearchText = ""
@@ -657,18 +675,19 @@ struct StationMapView: View {
                         )
                         .help("Choose map style")
 
-                        if vm.secondStationEnabled {
-                            Picker("Assign", selection: $vm.assigningSecondStation) {
-                                Text("1st").tag(false)
-                                Text("2nd").tag(true)
+                        if vm.trackedStationCount > 1 {
+                            Picker("Assign", selection: $vm.activeTargetSlotIndex) {
+                                ForEach(0..<vm.trackedStationCount, id: \.self) { idx in
+                                    Text("#\(idx + 1)").tag(idx)
+                                }
                             }
-                            .pickerStyle(.segmented)
                             .labelsHidden()
                             .controlSize(.small)
-                            .frame(width: 84)
-                            .padding(2)
+                            .frame(width: 68)
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 2)
                             .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 7))
-                            .help("Choose whether clicking a station assigns Primary (1st) or Secondary (2nd)")
+                            .help("Choose which station slot (#1–#\(vm.trackedStationCount)) receives the next map click")
                         }
 
                         Spacer()
