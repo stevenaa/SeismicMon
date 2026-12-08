@@ -7,7 +7,7 @@ struct ContentView: View {
     var body: some View {
         HSplitView {
             if vm.showSidebar {
-                sidebar
+                SidebarView(vm: vm)
                     .frame(minWidth: 270, idealWidth: 295, maxWidth: 340)
             }
             mainDetail
@@ -17,169 +17,6 @@ struct ContentView: View {
         .onChange(of: vm.timeWindow) { _, _ in
             vm.refreshVisibleState()
         }
-    }
-
-    private var sidebar: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            ClockPanelView()
-
-            Divider()
-
-            // Telemetry
-            VStack(alignment: .leading, spacing: 6) {
-                Text("TELEMETRY")
-                    .font(.caption.bold())
-                    .foregroundStyle(.secondary)
-
-                telemetryRow("Status", value: vm.connectionState.label)
-                telemetryRow("Renderer", value: "Metal (\(vm.gpuDeviceName))")
-                telemetryRow("CPU", value: String(format: "%.1f%%", vm.cpuUsagePercent))
-                telemetryRow("Memory", value: String(format: "%.1f MB", vm.memoryUsageMB))
-                telemetryRow("Sample Rate", value: vm.sampleRate > 0 ? String(format: "%.1f Hz", vm.sampleRate) : "—")
-                telemetryRow("Filter", value: vm.activeFilterLabel)
-                telemetryRow("Encoding", value: vm.encodingName)
-                telemetryRow("Packets", value: "\(vm.packetCount)")
-                telemetryRow("Latency", value: vm.latencySeconds.map { String(format: "%.2f s", $0) } ?? "—")
-            }
-
-            Divider()
-
-            // STA/LTA Trigger Log
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text("STA/LTA TRIGGERS")
-                        .font(.caption.bold())
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    if vm.stats.isTriggered {
-                        Text("ACTIVE")
-                            .font(.caption2.bold())
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Color.orange.opacity(0.25), in: Capsule())
-                            .foregroundStyle(.orange)
-                    }
-                }
-
-                if vm.triggerEvents.isEmpty {
-                    Text("No triggers detected yet (threshold 3.5x).")
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
-                } else {
-                    ForEach(vm.triggerEvents.prefix(5)) { ev in
-                        HStack {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .foregroundStyle(.orange)
-                                .font(.caption)
-                            Text(formatTime(ev.startTime))
-                                .font(.system(.caption, design: .monospaced))
-                            Spacer()
-                            Text(String(format: "%.1fx", ev.peakRatio))
-                                .font(.system(.caption, design: .monospaced))
-                                .foregroundStyle(.orange)
-                        }
-                    }
-                }
-            }
-
-            Divider()
-
-            // USGS Latest Earthquakes (Last 24 Hours) — independently scrollable
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text("USGS EARTHQUAKES (24H · \(vm.filteredEarthquakes.count))")
-                        .font(.caption.bold())
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    if let updated = vm.lastEarthquakeUpdate {
-                        Text(formatShortTime(updated))
-                            .font(.system(size: 9, design: .monospaced))
-                            .foregroundStyle(.tertiary)
-                    }
-                    Button {
-                        vm.refreshEarthquakes()
-                    } label: {
-                        if vm.isLoadingEarthquakes {
-                            ProgressView()
-                                .controlSize(.mini)
-                        } else {
-                            Image(systemName: "arrow.clockwise")
-                                .font(.caption)
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    .help("Refresh USGS 24-hour earthquake feed")
-                }
-
-                Picker("Min Magnitude", selection: $vm.earthquakeMinMagnitude) {
-                    ForEach(EarthquakeMinMagnitudeOption.allCases) { opt in
-                        Text(opt.label).tag(opt)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .controlSize(.mini)
-
-                if let err = vm.earthquakeFeedError, vm.recentEarthquakes.isEmpty {
-                    Text("Feed unavailable: \(err)")
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
-                    Spacer()
-                } else if vm.recentEarthquakes.isEmpty {
-                    Text("Loading recent earthquakes...")
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
-                    Spacer()
-                } else if vm.filteredEarthquakes.isEmpty {
-                    Text("No earthquakes ≥ \(vm.earthquakeMinMagnitude.label) in last 24h.")
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
-                    Spacer()
-                } else {
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 4) {
-                            ForEach(vm.filteredEarthquakes) { quake in
-                                let isSelected = (vm.selectedEarthquake?.id == quake.id)
-                                Button {
-                                    vm.focusEarthquake(quake)
-                                } label: {
-                                    HStack(alignment: .top, spacing: 6) {
-                                        Text(String(format: "M%.1f", quake.magnitude))
-                                            .font(.system(size: 10, weight: .bold, design: .monospaced))
-                                            .padding(.horizontal, 5)
-                                            .padding(.vertical, 2)
-                                            .background(magnitudeColor(quake.magnitude).opacity(0.20), in: RoundedRectangle(cornerRadius: 4))
-                                            .foregroundStyle(magnitudeColor(quake.magnitude))
-
-                                        VStack(alignment: .leading, spacing: 1) {
-                                            Text(quake.place)
-                                                .font(.caption)
-                                                .foregroundStyle(.primary)
-                                                .lineLimit(1)
-                                            Text("\(formatShortTime(quake.time)) · \(String(format: "%.0f km", quake.depthKm))")
-                                                .font(.system(size: 10, design: .monospaced))
-                                                .foregroundStyle(.secondary)
-                                        }
-                                        Spacer(minLength: 0)
-                                    }
-                                    .padding(.vertical, 2)
-                                    .padding(.horizontal, 4)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 5)
-                                            .fill(isSelected ? Color.red.opacity(0.14) : Color.clear)
-                                    )
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                .help("Center map on earthquake epicenter")
-                            }
-                        }
-                    }
-                }
-            }
-            .frame(maxHeight: .infinity, alignment: .top)
-        }
-        .padding(14)
     }
 
     private var mainDetail: some View {
@@ -265,7 +102,7 @@ struct ContentView: View {
                         Text(String(format: "MAJOR EARTHQUAKE ALERT · M%.1f", alertQuake.magnitude))
                             .font(.caption.bold())
                             .foregroundStyle(.red)
-                        Text("\(alertQuake.place) · \(formatShortTime(alertQuake.time)) · \(String(format: "%.1f km deep", alertQuake.depthKm))")
+                        Text("\(alertQuake.place) · \(formatShortUTC(alertQuake.time)) · \(String(format: "%.1f km deep", alertQuake.depthKm))")
                             .font(.caption)
                             .foregroundStyle(.primary)
                             .lineLimit(1)
@@ -299,17 +136,7 @@ struct ContentView: View {
             }
 
             // Metrics strip
-            HStack(spacing: 10) {
-                metricCard("Latest", value: formatMetric(vm.stats.latestValue), unit: "cts")
-                metricCard("Peak-to-Peak", value: formatMetric(vm.stats.peakToPeak), unit: "cts")
-                metricCard("RMS", value: formatMetric(vm.stats.rmsValue), unit: "cts")
-                metricCard(
-                    "STA / LTA",
-                    value: String(format: "%.2f", vm.stats.staLtaRatio),
-                    unit: vm.stats.isTriggered ? "TRIGGER" : "ratio",
-                    accent: vm.stats.isTriggered ? .orange : .cyan
-                )
-            }
+            MetricsStripView(vm: vm)
 
             if !vm.autoScale {
                 HStack {
@@ -327,168 +154,25 @@ struct ContentView: View {
                         .frame(minWidth: 260, idealWidth: 380, maxWidth: 680, maxHeight: .infinity)
                         .clipped()
 
-                    waveformStack()
+                    WaveformStackView(vm: vm)
                         .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
                         .clipped()
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                waveformStack()
+                WaveformStackView(vm: vm)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .clipped()
             }
 
             // Compact Log Footer
-            if let latestLog = vm.logs.first {
-                HStack {
-                    Image(systemName: "terminal")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                    Text(latestLog)
-                        .font(.system(.caption, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                    Spacer()
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 6))
-            }
+            LogFooterView(vm: vm)
         }
         .padding(14)
     }
 
-    @ViewBuilder
-    private func waveformStack() -> some View {
-        if vm.trackedStationCount <= 2 {
-            VStack(spacing: 0) {
-                primaryWaveformPane
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                ForEach(vm.activeExtraSlots) { slot in
-                    extraWaveformPane(slot)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-            }
-        } else {
-            GeometryReader { geo in
-                let count = CGFloat(max(1, vm.trackedStationCount))
-                let totalSpacing = CGFloat(max(0, vm.trackedStationCount - 1)) * 6
-                let slotHeight = max(120, (geo.size.height - totalSpacing) / count)
-                ScrollView {
-                    LazyVStack(spacing: 6) {
-                        primaryWaveformPane
-                            .frame(height: slotHeight)
-                        ForEach(vm.activeExtraSlots) { slot in
-                            extraWaveformPane(slot)
-                                .frame(height: slotHeight)
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private var primaryWaveformPane: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(statusColor)
-                    .frame(width: 7, height: 7)
-                Text(vm.trackedStationCount > 1 ? "#1: \(vm.activeStreamTitle)" : vm.activeStreamTitle)
-                    .font(.system(.caption, design: .monospaced).bold())
-                    .foregroundStyle(.cyan)
-                Text(vm.selectedStationName)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                Spacer()
-                Text("\(vm.connectionState.label) · \(vm.packetCount) pkts · \(vm.activeFilterLabel) · STA/LTA \(String(format: "%.2f", vm.stats.staLtaRatio))")
-                    .font(.system(.caption2, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                Picker("Filter", selection: $vm.filterMode) {
-                    ForEach(SeismicFilterMode.allCases) { opt in
-                        Text(opt.rawValue).tag(opt)
-                    }
-                }
-                .labelsHidden()
-                .controlSize(.mini)
-                .frame(width: 118)
-                .help("Butterworth filter for Station #1")
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-
-            SeismogramCanvasView(
-                samples: vm.visibleSamples,
-                stats: vm.stats,
-                triggerEvents: vm.triggerEvents,
-                timeWindow: vm.timeWindow.rawValue,
-                demean: vm.demean,
-                autoScale: vm.autoScale,
-                manualHalfRange: vm.manualHalfRange
-            )
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-    }
-
-    private func extraWaveformPane(_ slot: TrackedStationSlot) -> some View {
-        let accent = vm.slotColor(for: slot.index)
-        return VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(statusColor(for: slot.connectionState))
-                    .frame(width: 7, height: 7)
-                Text("#\(slot.index + 1): \(slot.activeStreamTitle)")
-                    .font(.system(.caption, design: .monospaced).bold())
-                    .foregroundStyle(accent)
-                Text(slot.stationName)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                Spacer()
-                Text("\(slot.connectionState.label) · \(slot.packetCount) pkts · \(slot.activeFilterLabel) · STA/LTA \(String(format: "%.2f", slot.stats.staLtaRatio))")
-                    .font(.system(.caption2, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                Picker("Filter", selection: Binding(
-                    get: { slot.filterMode },
-                    set: { vm.setSlotFilter(slot, mode: $0) }
-                )) {
-                    ForEach(SeismicFilterMode.allCases) { opt in
-                        Text(opt.rawValue).tag(opt)
-                    }
-                }
-                .labelsHidden()
-                .controlSize(.mini)
-                .frame(width: 118)
-                .help("Butterworth filter for Station #\(slot.index + 1)")
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-
-            SeismogramCanvasView(
-                samples: slot.visibleSamples,
-                stats: slot.stats,
-                triggerEvents: slot.triggerEvents,
-                timeWindow: vm.timeWindow.rawValue,
-                demean: vm.demean,
-                autoScale: vm.autoScale,
-                manualHalfRange: vm.manualHalfRange
-            )
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-    }
-
     private var statusColor: Color {
-        statusColor(for: vm.connectionState)
-    }
-
-    private func statusColor(for state: ConnectionState) -> Color {
-        switch state {
-        case .disconnected: return .gray
-        case .connecting: return .yellow
-        case .streaming: return .green
-        case .error: return .red
-        }
+        vm.connectionState.statusColor
     }
 
     private func labeledField(_ title: String, text: Binding<String>) -> some View {
@@ -512,36 +196,6 @@ struct ContentView: View {
                 .font(.system(.caption, design: .monospaced))
                 .foregroundStyle(.primary)
         }
-    }
-
-    private func metricCard(_ title: String, value: String, unit: String, accent: Color = .primary) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(title.uppercased())
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(.secondary)
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Text(value)
-                    .font(.system(size: 18, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(accent)
-                Text(unit)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(10)
-        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
-        .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .stroke(Color.primary.opacity(0.10), lineWidth: 1)
-        )
-    }
-
-    private func formatMetric(_ value: Double) -> String {
-        if abs(value) >= 100_000 {
-            return String(format: "%.1fk", value / 1000.0)
-        }
-        return String(format: "%.0f", value)
     }
 
     private func formatTime(_ date: Date) -> String {
@@ -628,6 +282,417 @@ private struct ClockPanelView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+        }
+    }
+}
+
+private struct SidebarView: View {
+    @Bindable var vm: SeismicMonitorViewModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            ClockPanelView()
+
+            Divider()
+
+            // Telemetry
+            VStack(alignment: .leading, spacing: 6) {
+                Text("TELEMETRY")
+                    .font(.caption.bold())
+                    .foregroundStyle(.secondary)
+
+                telemetryRow("Status", value: vm.connectionState.label)
+                telemetryRow("Renderer", value: "Metal (\(vm.gpuDeviceName))")
+                telemetryRow("CPU", value: String(format: "%.1f%%", vm.cpuUsagePercent))
+                telemetryRow("Memory", value: String(format: "%.1f MB", vm.memoryUsageMB))
+                telemetryRow("Sample Rate", value: vm.sampleRate > 0 ? String(format: "%.1f Hz", vm.sampleRate) : "—")
+                telemetryRow("Filter", value: vm.activeFilterLabel)
+                telemetryRow("Encoding", value: vm.encodingName)
+                telemetryRow("Packets", value: "\(vm.packetCount)")
+                telemetryRow("Latency", value: vm.latencySeconds.map { String(format: "%.2f s", $0) } ?? "—")
+            }
+
+            Divider()
+
+            // STA/LTA Trigger Log
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("STA/LTA TRIGGERS")
+                        .font(.caption.bold())
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    if vm.stats.isTriggered {
+                        Text("ACTIVE")
+                            .font(.caption2.bold())
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.orange.opacity(0.25), in: Capsule())
+                            .foregroundStyle(.orange)
+                    }
+                }
+
+                if vm.triggerEvents.isEmpty {
+                    Text("No triggers detected yet (threshold 3.5x).")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                } else {
+                    ForEach(vm.triggerEvents.prefix(5)) { ev in
+                        HStack {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.orange)
+                                .font(.caption)
+                            Text(formatTime(ev.startTime))
+                                .font(.system(.caption, design: .monospaced))
+                            Spacer()
+                            Text(String(format: "%.1fx", ev.peakRatio))
+                                .font(.system(.caption, design: .monospaced))
+                                .foregroundStyle(.orange)
+                        }
+                    }
+                }
+            }
+
+            Divider()
+
+            // USGS Latest Earthquakes (Last 24 Hours) — independently scrollable
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("USGS EARTHQUAKES (24H · \(vm.filteredEarthquakes.count))")
+                        .font(.caption.bold())
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    if let updated = vm.lastEarthquakeUpdate {
+                        Text(formatShortUTC(updated))
+                            .font(.system(size: 9, design: .monospaced))
+                            .foregroundStyle(.tertiary)
+                    }
+                    Button {
+                        vm.refreshEarthquakes()
+                    } label: {
+                        if vm.isLoadingEarthquakes {
+                            ProgressView()
+                                .controlSize(.mini)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.caption)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .help("Refresh USGS 24-hour earthquake feed")
+                }
+
+                Picker("Min Magnitude", selection: $vm.earthquakeMinMagnitude) {
+                    ForEach(EarthquakeMinMagnitudeOption.allCases) { opt in
+                        Text(opt.label).tag(opt)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .controlSize(.mini)
+
+                if let err = vm.earthquakeFeedError, vm.recentEarthquakes.isEmpty {
+                    Text("Feed unavailable: \(err)")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                    Spacer()
+                } else if vm.recentEarthquakes.isEmpty {
+                    Text("Loading recent earthquakes...")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                    Spacer()
+                } else if vm.filteredEarthquakes.isEmpty {
+                    Text("No earthquakes ≥ \(vm.earthquakeMinMagnitude.label) in last 24h.")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                    Spacer()
+                } else {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 4) {
+                            ForEach(vm.filteredEarthquakes) { quake in
+                                let isSelected = (vm.selectedEarthquake?.id == quake.id)
+                                Button {
+                                    vm.focusEarthquake(quake)
+                                } label: {
+                                    HStack(alignment: .top, spacing: 6) {
+                                        Text(String(format: "M%.1f", quake.magnitude))
+                                            .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 2)
+                                            .background(magnitudeColor(quake.magnitude).opacity(0.20), in: RoundedRectangle(cornerRadius: 4))
+                                            .foregroundStyle(magnitudeColor(quake.magnitude))
+
+                                        VStack(alignment: .leading, spacing: 1) {
+                                            Text(quake.place)
+                                                .font(.caption)
+                                                .foregroundStyle(.primary)
+                                                .lineLimit(1)
+                                            Text("\(formatShortUTC(quake.time)) · \(String(format: "%.0f km", quake.depthKm))")
+                                                .font(.system(size: 10, design: .monospaced))
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        Spacer(minLength: 0)
+                                    }
+                                    .padding(.vertical, 2)
+                                    .padding(.horizontal, 4)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 5)
+                                            .fill(isSelected ? Color.red.opacity(0.14) : Color.clear)
+                                    )
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .help("Center map on earthquake epicenter")
+                            }
+                        }
+                    }
+                }
+            }
+            .frame(maxHeight: .infinity, alignment: .top)
+        }
+        .padding(14)
+    }
+
+    private func telemetryRow(_ label: String, value: String) -> some View {
+        HStack {
+            Text(label)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Spacer()
+            Text(value)
+                .font(.system(.caption, design: .monospaced))
+                .foregroundStyle(.primary)
+        }
+    }
+
+    private func formatTime(_ date: Date) -> String {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        f.timeZone = TimeZone(secondsFromGMT: 0)
+        return f.string(from: date) + "Z"
+    }
+
+    private func magnitudeColor(_ mag: Double) -> Color {
+        if mag >= 5.0 { return .red }
+        if mag >= 3.5 { return .orange }
+        if mag >= 2.0 { return .yellow }
+        return .cyan
+    }
+}
+
+private func formatShortUTC(_ date: Date) -> String {
+    let f = DateFormatter()
+    f.dateFormat = "HH:mm"
+    f.timeZone = TimeZone(secondsFromGMT: 0)
+    return f.string(from: date) + "Z"
+}
+
+private extension ConnectionState {
+    var statusColor: Color {
+        switch self {
+        case .disconnected: return .gray
+        case .connecting: return .yellow
+        case .streaming: return .green
+        case .error: return .red
+        }
+    }
+}
+
+private struct MetricsStripView: View {
+    let vm: SeismicMonitorViewModel
+
+    var body: some View {
+        HStack(spacing: 10) {
+            metricCard("Latest", value: formatMetric(vm.stats.latestValue), unit: "cts")
+            metricCard("Peak-to-Peak", value: formatMetric(vm.stats.peakToPeak), unit: "cts")
+            metricCard("RMS", value: formatMetric(vm.stats.rmsValue), unit: "cts")
+            metricCard(
+                "STA / LTA",
+                value: String(format: "%.2f", vm.stats.staLtaRatio),
+                unit: vm.stats.isTriggered ? "TRIGGER" : "ratio",
+                accent: vm.stats.isTriggered ? .orange : .cyan
+            )
+        }
+        .frame(height: 58)
+    }
+
+    private func metricCard(_ title: String, value: String, unit: String, accent: Color = .primary) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title.uppercased())
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(.secondary)
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text(value)
+                    .font(.system(size: 18, weight: .semibold, design: .monospaced))
+                    .monospacedDigit()
+                    .foregroundStyle(accent)
+                    .lineLimit(1)
+                Text(unit)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
+        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(Color.primary.opacity(0.10), lineWidth: 1)
+        )
+    }
+
+    private func formatMetric(_ value: Double) -> String {
+        if abs(value) >= 100_000 {
+            return String(format: "%.1fk", value / 1000.0)
+        }
+        return String(format: "%.0f", value)
+    }
+}
+
+private struct WaveformStackView: View {
+    @Bindable var vm: SeismicMonitorViewModel
+
+    var body: some View {
+        if vm.trackedStationCount <= 2 {
+            VStack(spacing: 0) {
+                primaryWaveformPane
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                ForEach(vm.activeExtraSlots) { slot in
+                    extraWaveformPane(slot)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+        } else {
+            GeometryReader { geo in
+                let count = CGFloat(max(1, vm.trackedStationCount))
+                let totalSpacing = CGFloat(max(0, vm.trackedStationCount - 1)) * 6
+                let slotHeight = max(120, (geo.size.height - totalSpacing) / count)
+                ScrollView {
+                    LazyVStack(spacing: 6) {
+                        primaryWaveformPane
+                            .frame(height: slotHeight)
+                        ForEach(vm.activeExtraSlots) { slot in
+                            extraWaveformPane(slot)
+                                .frame(height: slotHeight)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var primaryWaveformPane: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(vm.connectionState.statusColor)
+                    .frame(width: 7, height: 7)
+                Text(vm.trackedStationCount > 1 ? "#1: \(vm.activeStreamTitle)" : vm.activeStreamTitle)
+                    .font(.system(.caption, design: .monospaced).bold())
+                    .foregroundStyle(.cyan)
+                Text(vm.selectedStationName)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer()
+                Text("\(vm.connectionState.label) · \(vm.packetCount) pkts · \(vm.activeFilterLabel) · STA/LTA \(String(format: "%.2f", vm.stats.staLtaRatio))")
+                    .font(.system(.caption2, design: .monospaced))
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .foregroundStyle(.secondary)
+                Picker("Filter", selection: $vm.filterMode) {
+                    ForEach(SeismicFilterMode.allCases) { opt in
+                        Text(opt.rawValue).tag(opt)
+                    }
+                }
+                .labelsHidden()
+                .controlSize(.mini)
+                .frame(width: 118)
+                .help("Butterworth filter for Station #1")
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 26)
+
+            SeismogramCanvasView(
+                samples: vm.visibleSamples,
+                stats: vm.stats,
+                triggerEvents: vm.triggerEvents,
+                timeWindow: vm.timeWindow.rawValue,
+                demean: vm.demean,
+                autoScale: vm.autoScale,
+                manualHalfRange: vm.manualHalfRange
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private func extraWaveformPane(_ slot: TrackedStationSlot) -> some View {
+        let accent = vm.slotColor(for: slot.index)
+        return VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(slot.connectionState.statusColor)
+                    .frame(width: 7, height: 7)
+                Text("#\(slot.index + 1): \(slot.activeStreamTitle)")
+                    .font(.system(.caption, design: .monospaced).bold())
+                    .foregroundStyle(accent)
+                Text(slot.stationName)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer()
+                Text("\(slot.connectionState.label) · \(slot.packetCount) pkts · \(slot.activeFilterLabel) · STA/LTA \(String(format: "%.2f", slot.stats.staLtaRatio))")
+                    .font(.system(.caption2, design: .monospaced))
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .foregroundStyle(.secondary)
+                Picker("Filter", selection: Binding(
+                    get: { slot.filterMode },
+                    set: { vm.setSlotFilter(slot, mode: $0) }
+                )) {
+                    ForEach(SeismicFilterMode.allCases) { opt in
+                        Text(opt.rawValue).tag(opt)
+                    }
+                }
+                .labelsHidden()
+                .controlSize(.mini)
+                .frame(width: 118)
+                .help("Butterworth filter for Station #\(slot.index + 1)")
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 26)
+
+            SeismogramCanvasView(
+                samples: slot.visibleSamples,
+                stats: slot.stats,
+                triggerEvents: slot.triggerEvents,
+                timeWindow: vm.timeWindow.rawValue,
+                demean: vm.demean,
+                autoScale: vm.autoScale,
+                manualHalfRange: vm.manualHalfRange
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+}
+
+private struct LogFooterView: View {
+    let vm: SeismicMonitorViewModel
+
+    var body: some View {
+        if let latestLog = vm.logs.first {
+            HStack {
+                Image(systemName: "terminal")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Text(latestLog)
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer()
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 24)
+            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 6))
         }
     }
 }

@@ -3,35 +3,147 @@ import MapKit
 import SwiftUI
 import SeismicCore
 
-final class StationAnnotation: NSObject, MKAnnotation {
-    let station: SeismicStation
-    dynamic var coordinate: CLLocationCoordinate2D
-    var title: String? { "\(station.network).\(station.station)" }
-    var subtitle: String? { station.name }
-
-    init(station: SeismicStation) {
-        self.station = station
-        self.coordinate = CLLocationCoordinate2D(latitude: station.latitude, longitude: station.longitude)
-        super.init()
-    }
-}
-
-final class EarthquakeAnnotation: NSObject, MKAnnotation {
-    let quake: USGSEarthquake
-    dynamic var coordinate: CLLocationCoordinate2D
-    var title: String? { String(format: "M%.1f Earthquake", quake.magnitude) }
-    var subtitle: String? { quake.place }
-
-    init(quake: USGSEarthquake) {
-        self.quake = quake
-        self.coordinate = CLLocationCoordinate2D(latitude: quake.latitude, longitude: quake.longitude)
-        super.init()
-    }
-}
-
 final class FaultPolyline: MKPolyline {
     var faultName: String = ""
     var isPlateBoundary: Bool = false
+}
+
+/// Draws station and earthquake markers in a transparent view above MKMapView, snapped to whole
+/// device pixels. MapKit re-renders its own content with sub-pixel offsets on non-Retina (1x)
+/// displays, which makes MapKit-drawn pins and overlays shimmer; this layer only moves when the
+/// visible region actually changes.
+final class MapMarkerView: NSView {
+    struct Highlight {
+        let station: SeismicStation
+        let color: NSColor
+        let isPrimary: Bool
+    }
+
+    weak var mapView: MKMapView?
+    var stations: [SeismicStation] = [] { didSet { needsDisplay = true } }
+    /// Sorted ascending by magnitude so the largest quakes draw on top.
+    var quakes: [USGSEarthquake] = [] { didSet { needsDisplay = true } }
+    var highlights: [Highlight] = [] { didSet { needsDisplay = true } }
+
+    override var isFlipped: Bool { true }
+    override var isOpaque: Bool { false }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        needsDisplay = true
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        needsDisplay = true
+    }
+
+    private func snapped(_ p: CGPoint) -> CGPoint {
+        let b = convertToBacking(p)
+        return convertFromBacking(CGPoint(x: b.x.rounded(), y: b.y.rounded()))
+    }
+
+    private func screenPoint(lat: Double, lon: Double, in mapView: MKMapView) -> CGPoint {
+        snapped(mapView.convert(CLLocationCoordinate2D(latitude: lat, longitude: lon), toPointTo: self))
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let mapView, let ctx = NSGraphicsContext.current?.cgContext else { return }
+        let visible = bounds.insetBy(dx: -40, dy: -40)
+
+        // 1. All-station dots (one batched path; 1 pt stroke inset half a point to stay crisp)
+        if !stations.isEmpty {
+            let d: CGFloat = 8
+            let path = CGMutablePath()
+            for st in stations {
+                let p = screenPoint(lat: st.latitude, lon: st.longitude, in: mapView)
+                guard visible.contains(p) else { continue }
+                path.addEllipse(in: CGRect(x: p.x - d / 2 + 0.5, y: p.y - d / 2 + 0.5, width: d - 1, height: d - 1))
+            }
+            ctx.addPath(path)
+            ctx.setFillColor(NSColor.systemOrange.cgColor)
+            ctx.fillPath()
+            ctx.addPath(path)
+            ctx.setStrokeColor(NSColor.black.withAlphaComponent(0.70).cgColor)
+            ctx.setLineWidth(1)
+            ctx.strokePath()
+        }
+
+        // 2. Earthquakes
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+        for quake in quakes {
+            let p = screenPoint(lat: quake.latitude, lon: quake.longitude, in: mapView)
+            guard visible.contains(p) else { continue }
+            let mag = quake.magnitude
+            let size = CGFloat(min(26, max(12, Int(((9.0 + mag * 2.8) / 2).rounded()) * 2)))
+            let borderWidth: CGFloat = mag >= 4.0 ? 2.0 : 1.0
+            let rect = CGRect(x: p.x - size / 2, y: p.y - size / 2, width: size, height: size)
+                .insetBy(dx: borderWidth / 2, dy: borderWidth / 2)
+
+            let fill: NSColor
+            if mag >= 5.0 {
+                fill = .systemRed
+            } else if mag >= 3.5 {
+                fill = .systemOrange
+            } else if mag >= 2.0 {
+                fill = .systemYellow
+            } else {
+                fill = NSColor.systemRed.withAlphaComponent(0.75)
+            }
+            ctx.setFillColor(fill.withAlphaComponent(0.88).cgColor)
+            ctx.fillEllipse(in: rect)
+            ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.92).cgColor)
+            ctx.setLineWidth(borderWidth)
+            ctx.strokeEllipse(in: rect)
+
+            let minX = p.x - size / 2
+            let minY = p.y - size / 2
+            ctx.setStrokeColor(NSColor.white.cgColor)
+            ctx.setLineWidth(max(1.2, size * 0.085))
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: minX + size * 0.14, y: p.y))
+            ctx.addLine(to: CGPoint(x: minX + size * 0.28, y: p.y))
+            ctx.addLine(to: CGPoint(x: minX + size * 0.36, y: minY + size * 0.64))
+            ctx.addLine(to: CGPoint(x: minX + size * 0.45, y: minY + size * 0.22))
+            ctx.addLine(to: CGPoint(x: minX + size * 0.56, y: minY + size * 0.82))
+            ctx.addLine(to: CGPoint(x: minX + size * 0.66, y: minY + size * 0.30))
+            ctx.addLine(to: CGPoint(x: minX + size * 0.74, y: minY + size * 0.58))
+            ctx.addLine(to: CGPoint(x: minX + size * 0.80, y: p.y))
+            ctx.addLine(to: CGPoint(x: minX + size * 0.86, y: p.y))
+            ctx.strokePath()
+        }
+
+        // 3. Selected / tracked stations: larger dot + code label beneath
+        let labelW: CGFloat = 68
+        let labelH: CGFloat = 14
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        for h in highlights {
+            let p = screenPoint(lat: h.station.latitude, lon: h.station.longitude, in: mapView)
+            guard visible.contains(p) else { continue }
+            let d: CGFloat = 14
+            let dot = CGRect(x: p.x - d / 2 + 1, y: p.y - d / 2 + 1, width: d - 2, height: d - 2)
+            ctx.setFillColor(h.color.cgColor)
+            ctx.fillEllipse(in: dot)
+            ctx.setStrokeColor(NSColor.white.cgColor)
+            ctx.setLineWidth(2)
+            ctx.strokeEllipse(in: dot)
+
+            let labelRect = CGRect(x: p.x - labelW / 2, y: p.y + d / 2 + 2, width: labelW, height: labelH)
+            NSColor.black.withAlphaComponent(0.76).setFill()
+            NSBezierPath(roundedRect: labelRect, xRadius: 3, yRadius: 3).fill()
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.monospacedSystemFont(ofSize: 9.5, weight: .bold),
+                .foregroundColor: h.color,
+                .paragraphStyle: paragraph
+            ]
+            let str = NSAttributedString(string: "\(h.station.network).\(h.station.station)", attributes: attrs)
+            let textH = ceil(str.size().height)
+            str.draw(in: CGRect(x: labelRect.minX, y: labelRect.minY + ((labelH - textH) / 2).rounded(), width: labelW, height: textH))
+        }
+    }
 }
 
 final class MapTileCache: @unchecked Sendable {
@@ -218,6 +330,14 @@ private struct NativeStationMKMapView: NSViewRepresentable {
         mapView.showsZoomControls = false
         mapView.showsCompass = true
         mapView.delegate = context.coordinator
+        let marker = MapMarkerView(frame: mapView.bounds)
+        marker.autoresizingMask = [.width, .height]
+        marker.mapView = mapView
+        mapView.addSubview(marker)
+        context.coordinator.markerView = marker
+        let click = NSClickGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleMapClick(_:)))
+        click.delaysPrimaryMouseButtonEvents = false
+        mapView.addGestureRecognizer(click)
         mapView.setRegion(
             MKCoordinateRegion(
                 center: CLLocationCoordinate2D(latitude: 20, longitude: -20),
@@ -232,6 +352,10 @@ private struct NativeStationMKMapView: NSViewRepresentable {
         let coord = context.coordinator
         coord.onSelect = onSelect
         coord.onSelectEarthquake = onSelectEarthquake
+        coord.stations = stations
+        coord.showStations = showStations
+        coord.earthquakes = earthquakes
+        coord.showEarthquakes = showEarthquakes
 
         if coord.lastMapStyle != mapStyle || coord.lastMapCacheVersion != mapCacheVersion {
             coord.lastMapStyle = mapStyle
@@ -259,66 +383,43 @@ private struct NativeStationMKMapView: NSViewRepresentable {
             }
         }
 
-        // Fast O(1) skip when neither stations nor visibility nor selection (when hiding others) changed
-        let needsStationRebuild = coord.lastStationsVersion != stationsVersion
+        // Markers are drawn by the pixel-snapped MapMarkerView, not by MapKit
+        let stationsChanged = coord.lastStationsVersion != stationsVersion
             || coord.lastShowStations != showStations
-            || (!showStations && (coord.selectedID != selectedID || coord.extraSelectedSlots != extraSelectedSlots))
-        if needsStationRebuild {
+        let highlightsChanged = stationsChanged
+            || coord.selectedID != selectedID
+            || coord.extraSelectedSlots != extraSelectedSlots
+        if stationsChanged {
             coord.lastStationsVersion = stationsVersion
             coord.lastShowStations = showStations
+            coord.markerView?.stations = showStations ? stations : []
+        }
+        if highlightsChanged {
             coord.selectedID = selectedID
             coord.extraSelectedSlots = extraSelectedSlots
-            let existingStationAnns = nsView.annotations.compactMap { $0 as? StationAnnotation }
-            nsView.removeAnnotations(existingStationAnns)
-            let visibleStations: [SeismicStation]
-            if showStations {
-                visibleStations = stations
-            } else {
-                visibleStations = stations.filter { $0.id == selectedID || extraSelectedSlots[$0.id] != nil }
-            }
-            let annotations = visibleStations.map { StationAnnotation(station: $0) }
-            coord.annotationsByID = Dictionary(uniqueKeysWithValues: annotations.map { ($0.station.id, $0) })
-            if !annotations.isEmpty {
-                nsView.addAnnotations(annotations)
-            }
-        } else if coord.selectedID != selectedID || coord.extraSelectedSlots != extraSelectedSlots {
-            let oldID = coord.selectedID
-            let oldExtras = coord.extraSelectedSlots
-            coord.selectedID = selectedID
-            coord.extraSelectedSlots = extraSelectedSlots
-            var changedIDs = Set(oldExtras.keys).union(extraSelectedSlots.keys)
-            if let oldID { changedIDs.insert(oldID) }
-            if let selectedID { changedIDs.insert(selectedID) }
-            for id in changedIDs {
-                if let ann = coord.annotationsByID[id], let view = nsView.view(for: ann) {
-                    coord.styleAnnotationView(view, isSelected: id == selectedID, extraSlotIndex: extraSelectedSlots[id])
+            var highlights: [MapMarkerView.Highlight] = []
+            var primary: MapMarkerView.Highlight?
+            for st in stations {
+                if st.id == selectedID {
+                    primary = MapMarkerView.Highlight(station: st, color: .systemTeal, isPrimary: true)
+                } else if let idx = extraSelectedSlots[st.id] {
+                    highlights.append(MapMarkerView.Highlight(station: st, color: coord.slotNSColor(for: idx), isPrimary: false))
                 }
             }
+            if let primary { highlights.append(primary) } // primary draws on top
+            coord.markerView?.highlights = highlights
         }
 
-        // Sync 24h USGS earthquake overlay markers when feed updates or toggle changes
         if coord.lastEarthquakesVersion != earthquakesVersion || coord.lastShowEarthquakes != showEarthquakes {
             coord.lastEarthquakesVersion = earthquakesVersion
             coord.lastShowEarthquakes = showEarthquakes
-            nsView.removeAnnotations(coord.earthquakeAnnotations)
-            coord.earthquakeAnnotations.removeAll()
-            if showEarthquakes {
-                let quakeAnns = earthquakes.map { EarthquakeAnnotation(quake: $0) }
-                coord.earthquakeAnnotations = quakeAnns
-                coord.earthquakeAnnsByID = Dictionary(uniqueKeysWithValues: quakeAnns.map { ($0.quake.id, $0) })
-                nsView.addAnnotations(quakeAnns)
-            } else {
-                coord.earthquakeAnnsByID.removeAll()
-            }
+            coord.markerView?.quakes = showEarthquakes ? earthquakes.sorted { $0.magnitude < $1.magnitude } : []
         }
 
         if coord.lastEarthquakeID != selectedEarthquake?.id {
             coord.lastEarthquakeID = selectedEarthquake?.id
             if let quake = selectedEarthquake {
                 let targetCoord = CLLocationCoordinate2D(latitude: quake.latitude, longitude: quake.longitude)
-                if let existingAnn = coord.earthquakeAnnsByID[quake.id] {
-                    nsView.selectAnnotation(existingAnn, animated: true)
-                }
                 let region = MKCoordinateRegion(
                     center: targetCoord,
                     span: MKCoordinateSpan(latitudeDelta: 8.0, longitudeDelta: 8.0)
@@ -351,7 +452,7 @@ private struct NativeStationMKMapView: NSViewRepresentable {
             )
         case .centerSelected:
             if let id = selectedID,
-               let st = stations.first(where: { $0.id == id }) ?? coordinator.annotationsByID[id]?.station {
+               let st = stations.first(where: { $0.id == id }) {
                 region = MKCoordinateRegion(
                     center: CLLocationCoordinate2D(latitude: st.latitude, longitude: st.longitude),
                     span: MKCoordinateSpan(latitudeDelta: 4.0, longitudeDelta: 4.0)
@@ -367,6 +468,10 @@ private struct NativeStationMKMapView: NSViewRepresentable {
     final class Coordinator: NSObject, MKMapViewDelegate {
         var onSelect: (SeismicStation) -> Void
         var onSelectEarthquake: (USGSEarthquake) -> Void
+        var stations: [SeismicStation] = []
+        var showStations: Bool = true
+        var earthquakes: [USGSEarthquake] = []
+        var showEarthquakes: Bool = true
         var selectedID: String?
         var extraSelectedSlots: [String: Int] = [:]
         var lastStationsVersion: Int = -1
@@ -374,83 +479,18 @@ private struct NativeStationMKMapView: NSViewRepresentable {
         var lastEarthquakesVersion: Int = -1
         var lastShowEarthquakes: Bool?
         var lastEarthquakeID: String?
-        var earthquakeAnnotations: [EarthquakeAnnotation] = []
-        var earthquakeAnnsByID: [String: EarthquakeAnnotation] = [:]
         var lastShowFaultLines: Bool?
         var lastShowPlateBoundaries: Bool?
         var lastMapStyle: MapStyleOption?
         var lastMapCacheVersion: Int = 0
-        var annotationsByID: [String: StationAnnotation] = [:]
+        weak var markerView: MapMarkerView?
 
         init(onSelect: @escaping (SeismicStation) -> Void, onSelectEarthquake: @escaping (USGSEarthquake) -> Void) {
             self.onSelect = onSelect
             self.onSelectEarthquake = onSelectEarthquake
         }
 
-        func mapView(_ mapView: MKMapView, viewFor annotation: any MKAnnotation) -> MKAnnotationView? {
-            if let quakeAnn = annotation as? EarthquakeAnnotation {
-                let reuseID = "EarthquakePin"
-                let view = mapView.dequeueReusableAnnotationView(withIdentifier: reuseID)
-                    ?? MKAnnotationView(annotation: quakeAnn, reuseIdentifier: reuseID)
-                view.annotation = quakeAnn
-                view.canShowCallout = true
-                view.wantsLayer = true
-                let mag = quakeAnn.quake.magnitude
-                let size = CGFloat(min(26.0, max(12.0, 9.0 + mag * 2.8)))
-                view.frame = CGRect(x: 0, y: 0, width: size, height: size)
-                view.layer?.sublayers?.forEach { $0.removeFromSuperlayer() }
-                view.layer?.cornerRadius = size * 0.5
-                let color: NSColor
-                if mag >= 5.0 {
-                    color = .systemRed
-                } else if mag >= 3.5 {
-                    color = .systemOrange
-                } else if mag >= 2.0 {
-                    color = .systemYellow
-                } else {
-                    color = NSColor.systemRed.withAlphaComponent(0.75)
-                }
-                view.layer?.backgroundColor = color.withAlphaComponent(0.88).cgColor
-                view.layer?.borderColor = NSColor.white.withAlphaComponent(0.92).cgColor
-                view.layer?.borderWidth = mag >= 4.0 ? 2.0 : 1.2
-
-                let wavePath = CGMutablePath()
-                let midY = size * 0.5
-                wavePath.move(to: CGPoint(x: size * 0.14, y: midY))
-                wavePath.addLine(to: CGPoint(x: size * 0.28, y: midY))
-                wavePath.addLine(to: CGPoint(x: size * 0.36, y: size * 0.36))
-                wavePath.addLine(to: CGPoint(x: size * 0.45, y: size * 0.78))
-                wavePath.addLine(to: CGPoint(x: size * 0.56, y: size * 0.18))
-                wavePath.addLine(to: CGPoint(x: size * 0.66, y: size * 0.70))
-                wavePath.addLine(to: CGPoint(x: size * 0.74, y: size * 0.42))
-                wavePath.addLine(to: CGPoint(x: size * 0.80, y: midY))
-                wavePath.addLine(to: CGPoint(x: size * 0.86, y: midY))
-
-                let waveLayer = CAShapeLayer()
-                waveLayer.path = wavePath
-                waveLayer.strokeColor = NSColor.white.cgColor
-                waveLayer.fillColor = nil
-                waveLayer.lineWidth = max(1.2, size * 0.085)
-                waveLayer.lineCap = .round
-                waveLayer.lineJoin = .round
-                view.layer?.addSublayer(waveLayer)
-
-                view.zPriority = mag >= 4.5 ? .max : .defaultUnselected
-                return view
-            }
-
-            guard let stAnn = annotation as? StationAnnotation else { return nil }
-            let reuseID = "StationDot"
-            let view = mapView.dequeueReusableAnnotationView(withIdentifier: reuseID)
-                ?? MKAnnotationView(annotation: stAnn, reuseIdentifier: reuseID)
-            view.annotation = stAnn
-            view.canShowCallout = true
-            view.wantsLayer = true
-            styleAnnotationView(view, isSelected: stAnn.station.id == selectedID, extraSlotIndex: extraSelectedSlots[stAnn.station.id])
-            return view
-        }
-
-        private func slotNSColor(for index: Int) -> NSColor {
+        func slotNSColor(for index: Int) -> NSColor {
             switch index {
             case 1: return .systemGreen
             case 2: return .systemOrange
@@ -462,49 +502,62 @@ private struct NativeStationMKMapView: NSViewRepresentable {
             }
         }
 
-        func styleAnnotationView(_ view: MKAnnotationView, isSelected: Bool, extraSlotIndex: Int? = nil) {
-            let highlighted = isSelected || extraSlotIndex != nil
-            let dotSize: CGFloat = highlighted ? 14 : 9
-            let labelW: CGFloat = 68
-            let labelH: CGFloat = 13
-            let totalH = dotSize + 2 + labelH
-            view.frame = CGRect(x: 0, y: 0, width: labelW, height: totalH)
-            view.centerOffset = CGPoint(x: 0, y: (totalH - dotSize) * 0.5)
-
-            view.layer?.sublayers?.forEach { $0.removeFromSuperlayer() }
-
-            let accentColor: NSColor = isSelected ? .systemTeal : (extraSlotIndex.map(slotNSColor) ?? .systemOrange)
-            let dotLayer = CALayer()
-            dotLayer.frame = CGRect(x: (labelW - dotSize) * 0.5, y: totalH - dotSize, width: dotSize, height: dotSize)
-            dotLayer.cornerRadius = dotSize * 0.5
-            dotLayer.backgroundColor = accentColor.cgColor
-            dotLayer.borderColor = (highlighted ? NSColor.white : NSColor.black.withAlphaComponent(0.65)).cgColor
-            dotLayer.borderWidth = highlighted ? 2.0 : 1.0
-            view.layer?.addSublayer(dotLayer)
-
-            if let stAnn = view.annotation as? StationAnnotation {
-                let textLayer = CATextLayer()
-                textLayer.string = "\(stAnn.station.network).\(stAnn.station.station)"
-                textLayer.font = NSFont.monospacedSystemFont(ofSize: 9.5, weight: highlighted ? .bold : .semibold)
-                textLayer.fontSize = 9.5
-                textLayer.alignmentMode = .center
-                textLayer.contentsScale = NSScreen.main?.backingScaleFactor ?? 2.0
-                textLayer.foregroundColor = (highlighted ? accentColor : NSColor.white).cgColor
-                textLayer.backgroundColor = NSColor.black.withAlphaComponent(0.76).cgColor
-                textLayer.cornerRadius = 3
-                textLayer.frame = CGRect(x: 0, y: 0, width: labelW, height: labelH)
-                view.layer?.addSublayer(textLayer)
-            }
-
-            view.zPriority = highlighted ? .max : .defaultUnselected
+        func mapViewDidChangeVisibleRegion(_ mapView: MKMapView) {
+            markerView?.needsDisplay = true
         }
 
-        func mapView(_ mapView: MKMapView, didSelect view: MKAnnotationView) {
-            if let stAnn = view.annotation as? StationAnnotation {
-                onSelect(stAnn.station)
-            } else if let quakeAnn = view.annotation as? EarthquakeAnnotation {
-                lastEarthquakeID = quakeAnn.quake.id
-                onSelectEarthquake(quakeAnn.quake)
+        func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) {
+            markerView?.needsDisplay = true
+        }
+
+        @objc func handleMapClick(_ recognizer: NSClickGestureRecognizer) {
+            guard let mapView = recognizer.view as? MKMapView else { return }
+            let clickPoint = recognizer.location(in: mapView)
+            let visibleRect = mapView.visibleMapRect
+
+            // Earthquakes first (drawn above station dots)
+            if showEarthquakes {
+                var bestQuake: USGSEarthquake?
+                var bestQuakeDistSq: CGFloat = 16.0 * 16.0
+                for quake in earthquakes {
+                    let c = CLLocationCoordinate2D(latitude: quake.latitude, longitude: quake.longitude)
+                    guard visibleRect.contains(MKMapPoint(c)) else { continue }
+                    let pt = mapView.convert(c, toPointTo: mapView)
+                    let dx = pt.x - clickPoint.x
+                    let dy = pt.y - clickPoint.y
+                    let dSq = dx * dx + dy * dy
+                    if dSq < bestQuakeDistSq {
+                        bestQuakeDistSq = dSq
+                        bestQuake = quake
+                    }
+                }
+                if let bestQuake {
+                    lastEarthquakeID = bestQuake.id
+                    onSelectEarthquake(bestQuake)
+                    return
+                }
+            }
+
+            guard showStations else { return }
+            let maxDistSq: CGFloat = 14.0 * 14.0
+            var bestStation: SeismicStation?
+            var bestDistSq: CGFloat = maxDistSq
+
+            for st in stations {
+                let coord = CLLocationCoordinate2D(latitude: st.latitude, longitude: st.longitude)
+                guard visibleRect.contains(MKMapPoint(coord)) else { continue }
+                let pt = mapView.convert(coord, toPointTo: mapView)
+                let dx = pt.x - clickPoint.x
+                let dy = pt.y - clickPoint.y
+                let dSq = dx * dx + dy * dy
+                if dSq < bestDistSq {
+                    bestDistSq = dSq
+                    bestStation = st
+                }
+            }
+
+            if let bestStation {
+                onSelect(bestStation)
             }
         }
 
@@ -543,6 +596,7 @@ private final class MapZoomState {
 struct StationMapView: View {
     @Bindable var vm: SeismicMonitorViewModel
     private let zoomState = MapZoomState()
+    private let mapOverlayFill = Color(nsColor: .windowBackgroundColor).opacity(0.84)
 
     var body: some View {
         @Bindable var zState = zoomState
@@ -605,7 +659,7 @@ struct StationMapView: View {
                         }
                         .padding(.horizontal, 8)
                         .padding(.vertical, 5)
-                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 7))
+                        .background(mapOverlayFill, in: RoundedRectangle(cornerRadius: 7))
 
                         Menu {
                             ForEach(StationSortOption.allCases) { opt in
@@ -637,13 +691,13 @@ struct StationMapView: View {
                         .fixedSize()
                         .padding(.horizontal, 8)
                         .padding(.vertical, 5)
-                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 7))
+                        .background(mapOverlayFill, in: RoundedRectangle(cornerRadius: 7))
 
                         Text("\(displayed.count)")
                             .font(.system(.caption2, design: .monospaced))
                             .padding(.horizontal, 7)
                             .padding(.vertical, 5)
-                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 7))
+                            .background(mapOverlayFill, in: RoundedRectangle(cornerRadius: 7))
 
                         Menu {
                             ForEach(MapStyleOption.allCases) { style in
@@ -668,7 +722,7 @@ struct StationMapView: View {
                         .fixedSize()
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
-                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 7))
+                        .background(mapOverlayFill, in: RoundedRectangle(cornerRadius: 7))
                         .overlay(
                             RoundedRectangle(cornerRadius: 7)
                                 .stroke(Color.primary.opacity(0.15), lineWidth: 0.5)
@@ -686,7 +740,7 @@ struct StationMapView: View {
                             .frame(width: 68)
                             .padding(.horizontal, 4)
                             .padding(.vertical, 2)
-                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 7))
+                            .background(mapOverlayFill, in: RoundedRectangle(cornerRadius: 7))
                             .help("Choose which station slot (#1–#\(vm.trackedStationCount)) receives the next map click")
                         }
 
@@ -719,7 +773,7 @@ struct StationMapView: View {
                             }
                             .buttonStyle(.bordered)
                             .tint(vm.showStationsOnMap ? .cyan : .secondary)
-                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 7))
+                            .background(mapOverlayFill, in: RoundedRectangle(cornerRadius: 7))
                             .help("Show all stations or only the selected station on map")
 
                             Button {
@@ -730,7 +784,7 @@ struct StationMapView: View {
                             }
                             .buttonStyle(.bordered)
                             .tint(vm.showFaultLines ? .red : .secondary)
-                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 7))
+                            .background(mapOverlayFill, in: RoundedRectangle(cornerRadius: 7))
                             .help("Show or hide regional fault lines")
 
                             Button {
@@ -741,7 +795,7 @@ struct StationMapView: View {
                             }
                             .buttonStyle(.bordered)
                             .tint(vm.showPlateBoundaries ? .orange : .secondary)
-                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 7))
+                            .background(mapOverlayFill, in: RoundedRectangle(cornerRadius: 7))
                             .help("Show or hide tectonic plate boundaries")
 
                             Button {
@@ -752,7 +806,7 @@ struct StationMapView: View {
                             }
                             .buttonStyle(.bordered)
                             .tint(vm.showEarthquakes ? .red : .secondary)
-                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 7))
+                            .background(mapOverlayFill, in: RoundedRectangle(cornerRadius: 7))
                             .help("Show or hide 24-hour USGS earthquakes on map")
                         }
                         }
@@ -805,7 +859,7 @@ struct StationMapView: View {
                             .help("Reset World View")
                         }
                         .padding(4)
-                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 8))
+                        .background(mapOverlayFill, in: RoundedRectangle(cornerRadius: 8))
                         .overlay(
                             RoundedRectangle(cornerRadius: 8)
                                 .stroke(Color.white.opacity(0.15), lineWidth: 1)
@@ -815,10 +869,10 @@ struct StationMapView: View {
                 }
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 10))
         .overlay(
             RoundedRectangle(cornerRadius: 10)
                 .stroke(Color.primary.opacity(0.14), lineWidth: 1)
+                .allowsHitTesting(false)
         )
     }
 
@@ -910,7 +964,7 @@ struct StationMapView: View {
         }
         .padding(10)
         .frame(maxWidth: 320, alignment: .leading)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 9))
+        .background(mapOverlayFill, in: RoundedRectangle(cornerRadius: 9))
         .overlay(
             RoundedRectangle(cornerRadius: 9)
                 .stroke(magColor.opacity(0.35), lineWidth: 1)

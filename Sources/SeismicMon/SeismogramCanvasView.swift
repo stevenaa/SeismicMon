@@ -84,13 +84,6 @@ struct SeismogramCanvasView: View {
         }
     }
 
-    private static let axisTimeFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.dateFormat = "HH:mm:ss"
-        f.timeZone = TimeZone(secondsFromGMT: 0)
-        return f
-    }()
-
     private static let hoverTimeFormatter: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "HH:mm:ss.SS"
@@ -98,35 +91,44 @@ struct SeismogramCanvasView: View {
         return f
     }()
 
-    @ViewBuilder
+    private static func formatUTCHMS(_ date: Date) -> String {
+        let totalSeconds = Int(floor(date.timeIntervalSince1970))
+        let daySeconds = ((totalSeconds % 86400) + 86400) % 86400
+        let hh = daySeconds / 3600
+        let mm = (daySeconds % 3600) / 60
+        let ss = daySeconds % 60
+        return String(format: "%02d:%02d:%02dZ", hh, mm, ss)
+    }
+
     private func axisLabelsOverlay(in size: CGSize) -> some View {
         let plotW = max(10, size.width - insets.left - insets.right)
         let plotH = max(10, size.height - insets.top - insets.bottom)
         let (startTime, _) = computeTimeRange()
         let (centerVal, halfRange) = computeValueRange()
+        let startSec = startTime.timeIntervalSince1970
 
-        ZStack {
+        return Canvas { context, _ in
+            let labelColor = Color.white.opacity(0.65)
+            let labelFont = Font.system(size: 10, design: .monospaced)
+
             // Y-axis count labels
-            ForEach(0...4, id: \.self) { i in
+            let labelRightX = insets.left - 8
+            for i in 0...4 {
                 let frac = CGFloat(i) / 4.0
                 let y = insets.top + frac * plotH
                 let val = (1.0 - 2.0 * Double(frac)) * halfRange + (demean ? 0 : centerVal)
-                Text(formatCount(val))
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(Color.white.opacity(0.65))
-                    .frame(width: insets.left - 8, alignment: .trailing)
-                    .position(x: (insets.left - 8) / 2, y: y)
+                let text = Text(formatCount(val)).font(labelFont).foregroundStyle(labelColor)
+                context.draw(text, at: CGPoint(x: labelRightX, y: y), anchor: .trailing)
             }
 
             // X-axis UTC time labels
-            ForEach(0...6, id: \.self) { i in
+            let labelY = size.height - 14
+            for i in 0...6 {
                 let frac = CGFloat(i) / 6.0
                 let x = insets.left + frac * plotW
-                let t = startTime.addingTimeInterval(Double(frac) * timeWindow)
-                Text(Self.axisTimeFormatter.string(from: t) + "Z")
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(Color.white.opacity(0.65))
-                    .position(x: x, y: size.height - 14)
+                let t = Date(timeIntervalSince1970: startSec + Double(frac) * timeWindow)
+                let text = Text(Self.formatUTCHMS(t)).font(labelFont).foregroundStyle(labelColor)
+                context.draw(text, at: CGPoint(x: x, y: labelY), anchor: .center)
             }
         }
         .allowsHitTesting(false)

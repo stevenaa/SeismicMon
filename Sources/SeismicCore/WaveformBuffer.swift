@@ -50,6 +50,7 @@ public struct WaveformStats: Sendable {
 /// Time-windowed sample buffer with real-time statistics and STA/LTA event trigger detection.
 public final class WaveformBuffer: @unchecked Sendable {
     public private(set) var samples: [WaveformSample] = []
+    private var headIndex: Int = 0
     public private(set) var triggerEvents: [SeismicTriggerEvent] = []
     public var retentionSeconds: TimeInterval
 
@@ -69,6 +70,7 @@ public final class WaveformBuffer: @unchecked Sendable {
 
     public func clear() {
         samples.removeAll()
+        headIndex = 0
         triggerEvents.removeAll()
         runningMean = 0
         sta = 0
@@ -104,7 +106,7 @@ public final class WaveformBuffer: @unchecked Sendable {
             samples.append(sample)
 
             // Update DC estimate & STA/LTA
-            if samples.count == 1 {
+            if samples.count - headIndex == 1 {
                 runningMean = val
                 sta = 1.0
                 lta = 1.0
@@ -115,7 +117,7 @@ public final class WaveformBuffer: @unchecked Sendable {
                 lta += alphaLTA * (absDemeaned - lta)
 
                 let ratio = lta > 1e-6 ? (sta / lta) : 1.0
-                if !isTriggered && ratio >= staTriggerThreshold && samples.count > Int(rate * 5) {
+                if !isTriggered && ratio >= staTriggerThreshold && (samples.count - headIndex) > Int(rate * 5) {
                     isTriggered = true
                     let event = SeismicTriggerEvent(startTime: t, peakRatio: ratio, peakAmplitude: absDemeaned)
                     triggerEvents.insert(event, at: 0)
@@ -136,22 +138,45 @@ public final class WaveformBuffer: @unchecked Sendable {
             }
         }
 
-        // Evict samples older than retention window relative to newest sample
+        // Evict samples older than retention window using O(log N) binary search + amortized compaction
         if let newest = samples.last?.time {
             let cutoff = newest.addingTimeInterval(-retentionSeconds)
-            if let firstValid = samples.firstIndex(where: { $0.time >= cutoff }), firstValid > 0 {
-                samples.removeFirst(firstValid)
+            let firstValid = lowerBoundIndex(for: cutoff)
+            if firstValid > headIndex {
+                headIndex = firstValid
+            }
+            if headIndex >= 8192 {
+                samples.removeFirst(headIndex)
+                headIndex = 0
             }
         }
     }
 
-    public func samplesSlice(inWindow seconds: TimeInterval) -> ArraySlice<WaveformSample> {
-        guard let newest = samples.last?.time else { return samples[0..<0] }
-        let cutoff = newest.addingTimeInterval(-seconds)
-        if let idx = samples.firstIndex(where: { $0.time >= cutoff }) {
-            return samples[idx...]
+    public var activeSamplesSlice: ArraySlice<WaveformSample> {
+        samples[headIndex...]
+    }
+
+    private func lowerBoundIndex(for cutoff: Date) -> Int {
+        var lo = headIndex
+        var hi = samples.count
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            if samples[mid].time < cutoff {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
         }
-        return samples[0..<0]
+        return lo
+    }
+
+    public func samplesSlice(inWindow seconds: TimeInterval) -> ArraySlice<WaveformSample> {
+        guard headIndex < samples.count, let newest = samples.last?.time else {
+            return samples[0..<0]
+        }
+        let cutoff = newest.addingTimeInterval(-seconds)
+        let idx = lowerBoundIndex(for: cutoff)
+        return idx < samples.count ? samples[idx...] : samples[0..<0]
     }
 
     public func samples(inWindow seconds: TimeInterval) -> [WaveformSample] {

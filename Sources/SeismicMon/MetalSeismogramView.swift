@@ -145,7 +145,11 @@ struct MetalSeismogramView: NSViewRepresentable {
         private var commandQueue: MTLCommandQueue?
         private var pipelineState: MTLRenderPipelineState?
         private weak var attachedView: MTKView?
-        private var gridVertices: [MetalVertex] = []
+        private var staticGridBuffer: MTLBuffer?
+        private var staticGridVertexCount: Int = 0
+        private var lastGridSize: CGSize = .zero
+        private var lastGridInsets = NSEdgeInsets()
+        private var triggerVertices: [MetalVertex] = []
         private var traceVertices: [MetalVertex] = []
         private var reusableTraceBuffer: MTLBuffer?
         private var reusableBufferCapacity: Int = 0
@@ -167,6 +171,7 @@ struct MetalSeismogramView: NSViewRepresentable {
                 self.pipelineState = compiled
                 if let view = self.attachedView {
                     view.device = dev
+                    self.lastGridSize = .zero
                     view.setNeedsDisplay(view.bounds)
                 }
             }
@@ -205,31 +210,44 @@ struct MetalSeismogramView: NSViewRepresentable {
             let plotH = plotBottom - plotTop
             let plotMidY = (plotTop + plotBottom) * 0.5
 
-            // Build grid + trigger lines (line primitives) reusing capacity
-            gridVertices.removeAll(keepingCapacity: true)
-            if gridVertices.capacity < 64 {
-                gridVertices.reserveCapacity(64)
-            }
+            // Rebuild static gridlines only when view size or insets change
+            if staticGridBuffer == nil
+                || lastGridSize != viewSize
+                || lastGridInsets.left != insets.left
+                || lastGridInsets.right != insets.right
+                || lastGridInsets.top != insets.top
+                || lastGridInsets.bottom != insets.bottom {
+                var gVerts: [MetalVertex] = []
+                gVerts.reserveCapacity(24)
 
-            let ySteps = 4
-            for i in 0...ySteps {
-                let frac = Float(i) / Float(ySteps)
-                let y = plotTop + frac * plotH
-                let isCenter = (i == ySteps / 2)
-                let col = isCenter
-                    ? SIMD4<Float>(1, 1, 1, 0.20)
-                    : SIMD4<Float>(1, 1, 1, 0.07)
-                gridVertices.append(MetalVertex(position: toNDC(xPx: plotLeft, yPx: y), color: col))
-                gridVertices.append(MetalVertex(position: toNDC(xPx: plotRight, yPx: y), color: col))
-            }
+                let ySteps = 4
+                for i in 0...ySteps {
+                    let frac = Float(i) / Float(ySteps)
+                    let y = plotTop + frac * plotH
+                    let isCenter = (i == ySteps / 2)
+                    let col = isCenter
+                        ? SIMD4<Float>(1, 1, 1, 0.20)
+                        : SIMD4<Float>(1, 1, 1, 0.07)
+                    gVerts.append(MetalVertex(position: toNDC(xPx: plotLeft, yPx: y), color: col))
+                    gVerts.append(MetalVertex(position: toNDC(xPx: plotRight, yPx: y), color: col))
+                }
 
-            let xSteps = 6
-            let vCol = SIMD4<Float>(1, 1, 1, 0.07)
-            for i in 0...xSteps {
-                let frac = Float(i) / Float(xSteps)
-                let x = plotLeft + frac * plotW
-                gridVertices.append(MetalVertex(position: toNDC(xPx: x, yPx: plotTop), color: vCol))
-                gridVertices.append(MetalVertex(position: toNDC(xPx: x, yPx: plotBottom), color: vCol))
+                let xSteps = 6
+                let vCol = SIMD4<Float>(1, 1, 1, 0.07)
+                for i in 0...xSteps {
+                    let frac = Float(i) / Float(xSteps)
+                    let x = plotLeft + frac * plotW
+                    gVerts.append(MetalVertex(position: toNDC(xPx: x, yPx: plotTop), color: vCol))
+                    gVerts.append(MetalVertex(position: toNDC(xPx: x, yPx: plotBottom), color: vCol))
+                }
+
+                staticGridVertexCount = gVerts.count
+                if let device {
+                    let byteLen = gVerts.count * MemoryLayout<MetalVertex>.stride
+                    staticGridBuffer = device.makeBuffer(bytes: gVerts, length: byteLen, options: .storageModeShared)
+                    lastGridSize = viewSize
+                    lastGridInsets = insets
+                }
             }
 
             let endTime = samples.last?.time ?? Date()
@@ -237,12 +255,15 @@ struct MetalSeismogramView: NSViewRepresentable {
             let startRef = startTime.timeIntervalSinceReferenceDate
             let invTimeWindow = 1.0 / max(0.001, timeWindow)
 
-            let trigCol = SIMD4<Float>(1.0, 0.55, 0.15, 0.80)
-            for ev in triggerEvents where ev.startTime >= startTime && ev.startTime <= endTime {
-                let xFrac = Float((ev.startTime.timeIntervalSinceReferenceDate - startRef) * invTimeWindow)
-                let x = plotLeft + xFrac * plotW
-                gridVertices.append(MetalVertex(position: toNDC(xPx: x, yPx: plotTop), color: trigCol))
-                gridVertices.append(MetalVertex(position: toNDC(xPx: x, yPx: plotBottom), color: trigCol))
+            triggerVertices.removeAll(keepingCapacity: true)
+            if !triggerEvents.isEmpty {
+                let trigCol = SIMD4<Float>(1.0, 0.55, 0.15, 0.80)
+                for ev in triggerEvents where ev.startTime >= startTime && ev.startTime <= endTime {
+                    let xFrac = Float((ev.startTime.timeIntervalSinceReferenceDate - startRef) * invTimeWindow)
+                    let x = plotLeft + xFrac * plotW
+                    triggerVertices.append(MetalVertex(position: toNDC(xPx: x, yPx: plotTop), color: trigCol))
+                    triggerVertices.append(MetalVertex(position: toNDC(xPx: x, yPx: plotBottom), color: trigCol))
+                }
             }
 
             // Build waveform trace (lineStrip) reusing capacity
@@ -298,10 +319,15 @@ struct MetalSeismogramView: NSViewRepresentable {
 
             encoder.setRenderPipelineState(pipelineState)
 
-            if !gridVertices.isEmpty {
-                let byteLen = gridVertices.count * MemoryLayout<MetalVertex>.stride
-                encoder.setVertexBytes(gridVertices, length: byteLen, index: 0)
-                encoder.drawPrimitives(type: .line, vertexStart: 0, vertexCount: gridVertices.count)
+            if let staticGridBuffer, staticGridVertexCount > 0 {
+                encoder.setVertexBuffer(staticGridBuffer, offset: 0, index: 0)
+                encoder.drawPrimitives(type: .line, vertexStart: 0, vertexCount: staticGridVertexCount)
+            }
+
+            if !triggerVertices.isEmpty {
+                let byteLen = triggerVertices.count * MemoryLayout<MetalVertex>.stride
+                encoder.setVertexBytes(triggerVertices, length: byteLen, index: 0)
+                encoder.drawPrimitives(type: .line, vertexStart: 0, vertexCount: triggerVertices.count)
             }
 
             if traceVertices.count >= 2 {

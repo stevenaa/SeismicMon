@@ -142,4 +142,113 @@ public enum SeismicFilter {
         }
         return output
     }
+
+    /// Persistent 2nd-order Butterworth biquad stage for O(1) per-sample streaming filtering.
+    public struct StreamingBiquadStage: Sendable {
+        private let nb0: Double
+        private let nb1: Double
+        private let nb2: Double
+        private let na1: Double
+        private let na2: Double
+        private var x1: Double = 0
+        private var x2: Double = 0
+        private var y1: Double = 0
+        private var y2: Double = 0
+
+        public init(cutoffHz: Double, sampleRate: Double, highPass: Bool) {
+            let omega = 2.0 * Double.pi * cutoffHz / sampleRate
+            let sinW = sin(omega)
+            let cosW = cos(omega)
+            let alpha = sinW / sqrt(2.0)
+
+            let b0: Double
+            let b1: Double
+            let b2: Double
+            if highPass {
+                b0 = (1.0 + cosW) / 2.0
+                b1 = -(1.0 + cosW)
+                b2 = (1.0 + cosW) / 2.0
+            } else {
+                b0 = (1.0 - cosW) / 2.0
+                b1 = 1.0 - cosW
+                b2 = (1.0 - cosW) / 2.0
+            }
+            let a0 = 1.0 + alpha
+            let a1 = -2.0 * cosW
+            let a2 = 1.0 - alpha
+
+            self.nb0 = b0 / a0
+            self.nb1 = b1 / a0
+            self.nb2 = b2 / a0
+            self.na1 = a1 / a0
+            self.na2 = a2 / a0
+        }
+
+        @inline(__always)
+        public mutating func process(_ x0: Double) -> Double {
+            let y0 = nb0 * x0 + nb1 * x1 + nb2 * x2 - na1 * y1 - na2 * y2
+            x2 = x1
+            x1 = x0
+            y2 = y1
+            y1 = y0
+            return y0
+        }
+    }
+
+    /// Stateful incremental Butterworth filter for real-time sample-by-sample streaming.
+    public struct StreamingFilter: Sendable {
+        public private(set) var spec: Spec
+        public private(set) var sampleRate: Double
+        private var dcBaseline: Double?
+        private var hpStage: StreamingBiquadStage?
+        private var lpStage: StreamingBiquadStage?
+
+        public init(spec: Spec = .none, sampleRate: Double = 20.0) {
+            self.spec = spec
+            self.sampleRate = sampleRate
+            configureStages()
+        }
+
+        public mutating func configure(spec: Spec, sampleRate: Double) {
+            self.spec = spec
+            self.sampleRate = sampleRate
+            self.dcBaseline = nil
+            configureStages()
+        }
+
+        public mutating func reset() {
+            self.dcBaseline = nil
+            configureStages()
+        }
+
+        private mutating func configureStages() {
+            let rate = sampleRate > 0 ? sampleRate : 20.0
+            if let hp = spec.highPassHz, hp > 0, hp < rate * 0.48 {
+                hpStage = StreamingBiquadStage(cutoffHz: hp, sampleRate: rate, highPass: true)
+            } else {
+                hpStage = nil
+            }
+            if let lp = spec.lowPassHz, lp > 0, lp < rate * 0.48 {
+                lpStage = StreamingBiquadStage(cutoffHz: lp, sampleRate: rate, highPass: false)
+            } else {
+                lpStage = nil
+            }
+        }
+
+        @inline(__always)
+        public mutating func process(_ sample: WaveformSample) -> WaveformSample {
+            guard hpStage != nil || lpStage != nil else { return sample }
+            if dcBaseline == nil {
+                dcBaseline = sample.value
+            }
+            var v = sample.value - (dcBaseline ?? 0.0)
+            if hpStage != nil {
+                v = hpStage!.process(v)
+            }
+            if lpStage != nil {
+                v = lpStage!.process(v)
+            }
+            return WaveformSample(time: sample.time, value: v)
+        }
+    }
 }

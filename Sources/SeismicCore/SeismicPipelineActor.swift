@@ -49,6 +49,9 @@ public struct WaveformSnapshot: Sendable {
 /// visible samples off the main thread.
 public actor SeismicPipelineActor {
     private let buffer = WaveformBuffer(retentionSeconds: 900)
+    private let filteredBuffer = WaveformBuffer(retentionSeconds: 900)
+    private var streamingFilter = SeismicFilter.StreamingFilter(spec: .none, sampleRate: 20.0)
+    private var hasInitializedFilter = false
     private var packetCount: Int = 0
     private var sampleRate: Double = 20.0
     private var channelCode: String = "BHZ"
@@ -72,6 +75,9 @@ public actor SeismicPipelineActor {
 
     public func reset() {
         buffer.clear()
+        filteredBuffer.clear()
+        streamingFilter.reset()
+        hasInitializedFilter = false
         pendingSamples.removeAll()
         pendingHead = 0
         fractionalSampleAccumulator = 0
@@ -100,6 +106,33 @@ public actor SeismicPipelineActor {
         for (idx, val) in record.samples.enumerated() {
             let t = record.startTime.addingTimeInterval(Double(idx) * dt)
             pendingSamples.append(WaveformSample(time: t, value: val))
+        }
+
+        // Cap pending playout queue at 60 seconds by fast-flushing older excess directly into the buffers.
+        let maxPendingSamples = Int(max(1.0, sampleRate) * 60.0)
+        let available = pendingSamples.count - pendingHead
+        if available > maxPendingSamples {
+            let excessCount = available - maxPendingSamples
+            let endIdx = pendingHead + excessCount
+            let excessSlice = pendingSamples[pendingHead..<endIdx]
+            pendingHead = endIdx
+            buffer.append(samples: Array(excessSlice), sampleRate: sampleRate)
+            if hasInitializedFilter {
+                if streamingFilter.spec.highPassHz != nil || streamingFilter.spec.lowPassHz != nil {
+                    var filteredBatch: [WaveformSample] = []
+                    filteredBatch.reserveCapacity(excessSlice.count)
+                    for s in excessSlice {
+                        filteredBatch.append(streamingFilter.process(s))
+                    }
+                    filteredBuffer.append(samples: filteredBatch, sampleRate: sampleRate)
+                } else {
+                    filteredBuffer.append(samples: Array(excessSlice), sampleRate: sampleRate)
+                }
+            }
+            if pendingHead > 2048 {
+                pendingSamples.removeFirst(pendingHead)
+                pendingHead = 0
+            }
         }
     }
 
@@ -135,10 +168,8 @@ public actor SeismicPipelineActor {
             let bufferedSeconds = Double(available) / max(1.0, sampleRate)
             var effectiveSpeed = userSpeed
             if userSpeed == 1.0 {
-                if bufferedSeconds > 60.0 {
-                    effectiveSpeed = 1.5
-                } else if bufferedSeconds > 25.0 {
-                    effectiveSpeed = 1.1
+                if bufferedSeconds > 20.0 {
+                    effectiveSpeed = min(1.5, 1.0 + (bufferedSeconds - 20.0) * 0.012)
                 }
             } else if userSpeed > 1.0 {
                 // Smoothly taper down to 1.0x near the end of the buffer so playback never runs dry and stop-starts.
@@ -169,6 +200,21 @@ public actor SeismicPipelineActor {
         }
 
         buffer.append(samples: slice, sampleRate: sampleRate)
+
+        let resolvedSpec = SeismicFilter.resolveSpec(mode: filterMode, channel: channelCode, sampleRate: sampleRate)
+        if !hasInitializedFilter || streamingFilter.spec != resolvedSpec || streamingFilter.sampleRate != sampleRate {
+            rebuildFilteredBuffer(spec: resolvedSpec)
+        } else if resolvedSpec.highPassHz != nil || resolvedSpec.lowPassHz != nil {
+            var filteredBatch: [WaveformSample] = []
+            filteredBatch.reserveCapacity(slice.count)
+            for s in slice {
+                filteredBatch.append(streamingFilter.process(s))
+            }
+            filteredBuffer.append(samples: filteredBatch, sampleRate: sampleRate)
+        } else {
+            filteredBuffer.append(samples: slice, sampleRate: sampleRate)
+        }
+
         return snapshot(
             windowSeconds: windowSeconds,
             filterMode: filterMode,
@@ -180,6 +226,24 @@ public actor SeismicPipelineActor {
         )
     }
 
+    private func rebuildFilteredBuffer(spec: SeismicFilter.Spec) {
+        hasInitializedFilter = true
+        streamingFilter.configure(spec: spec, sampleRate: sampleRate)
+        filteredBuffer.clear()
+        let allRaw = buffer.activeSamplesSlice
+        guard !allRaw.isEmpty else { return }
+        if spec.highPassHz != nil || spec.lowPassHz != nil {
+            var out: [WaveformSample] = []
+            out.reserveCapacity(allRaw.count)
+            for s in allRaw {
+                out.append(streamingFilter.process(s))
+            }
+            filteredBuffer.append(samples: out, sampleRate: sampleRate)
+        } else {
+            filteredBuffer.append(samples: Array(allRaw), sampleRate: sampleRate)
+        }
+    }
+
     public func snapshot(
         windowSeconds: TimeInterval,
         filterMode: SeismicFilterMode = .auto,
@@ -189,23 +253,12 @@ public actor SeismicPipelineActor {
         spectrogramSensitivity: Double = 0.0,
         maxDisplayPoints: Int = 2048
     ) -> WaveformSnapshot {
-        // Include a 10s off-screen warm-up margin so the IIR filter settles before the visible left edge.
-        let rawWithWarmup = buffer.samplesSlice(inWindow: windowSeconds + 10.0)
         let filterSpec = SeismicFilter.resolveSpec(mode: filterMode, channel: channelCode, sampleRate: sampleRate)
-        let filteredWithWarmup = SeismicFilter.apply(rawWithWarmup, spec: filterSpec, sampleRate: sampleRate)
-
-        let filteredSamples: ArraySlice<WaveformSample>
-        if let newestTime = filteredWithWarmup.last?.time {
-            let visibleStart = newestTime.addingTimeInterval(-windowSeconds)
-            if let firstVisible = filteredWithWarmup.firstIndex(where: { $0.time >= visibleStart }) {
-                filteredSamples = filteredWithWarmup[firstVisible...]
-            } else {
-                filteredSamples = filteredWithWarmup[filteredWithWarmup.endIndex...]
-            }
-        } else {
-            filteredSamples = filteredWithWarmup[filteredWithWarmup.endIndex...]
+        if !hasInitializedFilter || streamingFilter.spec != filterSpec || streamingFilter.sampleRate != sampleRate {
+            rebuildFilteredBuffer(spec: filterSpec)
         }
 
+        let filteredSamples = filteredBuffer.samplesSlice(inWindow: windowSeconds)
         let trigStatus = buffer.triggerStatus
         let stats = computeStats(for: filteredSamples, staLtaRatio: trigStatus.staLtaRatio, isTriggered: trigStatus.isTriggered)
         let triggers = buffer.triggerEvents
@@ -252,6 +305,9 @@ public actor SeismicPipelineActor {
             }
             if currentBucket != nil {
                 flushBucket()
+            }
+            if let newest = filteredSamples.last, decimated.last?.time != newest.time {
+                decimated.append(newest)
             }
             displaySamples = decimated
         } else {
