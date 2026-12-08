@@ -64,6 +64,17 @@ public final class WaveformBuffer: @unchecked Sendable {
     public let staTriggerThreshold: Double = 3.5
     public let staDetriggerThreshold: Double = 1.8
 
+    public var activeSampleCount: Int {
+        max(0, samples.count - headIndex)
+    }
+
+    public var bufferedSpanSeconds: TimeInterval {
+        let count = samples.count - headIndex
+        guard count >= 2, let newest = samples.last?.time else { return 0 }
+        let oldest = samples[headIndex].time
+        return min(retentionSeconds, max(0, newest.timeIntervalSince(oldest)))
+    }
+
     public init(retentionSeconds: TimeInterval = 900) {
         self.retentionSeconds = retentionSeconds
     }

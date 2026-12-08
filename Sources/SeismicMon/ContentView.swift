@@ -245,6 +245,25 @@ private struct SidebarView: View {
                 telemetryRow("Encoding", value: vm.encodingName)
                 telemetryRow("Packets", value: "\(vm.packetCount)")
                 telemetryRow("Latency", value: vm.latencySeconds.map { String(format: "%.2f s", $0) } ?? "—")
+
+                VStack(alignment: .leading, spacing: 4) {
+                    let retention = max(1.0, vm.bufferRetentionSeconds)
+                    let fraction = min(1.0, max(0.0, vm.bufferedSeconds / retention))
+                    HStack {
+                        Text("Buffer")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text("\(formatBufferDuration(vm.bufferedSeconds)) / \(formatBufferDuration(retention)) · \(vm.bufferedSamples)")
+                            .font(.system(.caption, design: .monospaced))
+                            .monospacedDigit()
+                            .foregroundStyle(.primary)
+                    }
+                    ProgressView(value: fraction)
+                        .progressViewStyle(.linear)
+                        .tint(fraction >= 0.95 ? .orange : .cyan)
+                        .controlSize(.small)
+                }
             }
 
             Divider()
@@ -397,6 +416,13 @@ private struct SidebarView: View {
                 .font(.system(.caption, design: .monospaced))
                 .foregroundStyle(.primary)
         }
+    }
+
+    private func formatBufferDuration(_ seconds: TimeInterval) -> String {
+        let total = max(0, Int(seconds.rounded()))
+        let mins = total / 60
+        let secs = total % 60
+        return String(format: "%d:%02d", mins, secs)
     }
 
     private func formatTime(_ date: Date) -> String {

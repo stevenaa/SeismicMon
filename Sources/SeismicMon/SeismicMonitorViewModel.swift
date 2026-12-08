@@ -339,6 +339,9 @@ public final class SeismicMonitorViewModel {
     public private(set) var activeFilterLabel: String = "Auto"
     public private(set) var lastPacketTime: Date?
     public private(set) var latencySeconds: Double?
+    public private(set) var bufferedSamples: Int = 0
+    public private(set) var bufferedSeconds: TimeInterval = 0
+    public private(set) var bufferRetentionSeconds: TimeInterval = 900
     public private(set) var visibleSamples: [WaveformSample] = []
     public private(set) var spectrogram: SpectrogramData = .empty
     public private(set) var stats: WaveformStats = .empty
@@ -936,6 +939,8 @@ public final class SeismicMonitorViewModel {
         encodingName = "—"
         lastPacketTime = nil
         latencySeconds = nil
+        bufferedSamples = 0
+        bufferedSeconds = 0
         serverBanner = ""
         recentPackets = []
         totalBytesReceived = 0
@@ -980,6 +985,8 @@ public final class SeismicMonitorViewModel {
         spectrogram = .empty
         stats = .empty
         triggerEvents = []
+        bufferedSamples = 0
+        bufferedSeconds = 0
         for slot in extraSlots {
             slot.visibleSamples = []
             slot.stats = .empty
@@ -1347,6 +1354,9 @@ public final class SeismicMonitorViewModel {
         activeFilterLabel = snap.activeFilterLabel
         lastPacketTime = Date()
         latencySeconds = snap.latencySeconds
+        bufferedSamples = snap.bufferedSamples
+        bufferedSeconds = snap.bufferedSeconds
+        bufferRetentionSeconds = snap.bufferRetentionSeconds
         visibleSamples = snap.samples
         spectrogram = snap.spectrogram
         stats = snap.stats

@@ -30,6 +30,9 @@ public struct WaveformSnapshot: Sendable {
     public let encodingName: String
     public let latencySeconds: Double
     public let packetCount: Int
+    public let bufferedSamples: Int
+    public let bufferedSeconds: TimeInterval
+    public let bufferRetentionSeconds: TimeInterval
 
     public static let empty = WaveformSnapshot(
         samples: [],
@@ -40,7 +43,10 @@ public struct WaveformSnapshot: Sendable {
         sampleRate: 0,
         encodingName: "—",
         latencySeconds: 0,
-        packetCount: 0
+        packetCount: 0,
+        bufferedSamples: 0,
+        bufferedSeconds: 0,
+        bufferRetentionSeconds: 900
     )
 }
 
@@ -356,7 +362,10 @@ public actor SeismicPipelineActor {
             sampleRate: sampleRate,
             encodingName: encodingName,
             latencySeconds: latencySeconds,
-            packetCount: packetCount
+            packetCount: packetCount,
+            bufferedSamples: buffer.activeSampleCount,
+            bufferedSeconds: buffer.bufferedSpanSeconds,
+            bufferRetentionSeconds: buffer.retentionSeconds
         )
     }
 

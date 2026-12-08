@@ -24,7 +24,7 @@ A native macOS SwiftUI + Metal application for monitoring real-time online seism
   - Live **Local** and **UTC** clocks in the sidebar.
   - **Server Connection Inspector** window showing live protocol transcript and decoded packet feed.
   - **System / Dark / Light** theme selector in Settings.
-  - Live **CPU%** and **Memory (MB)** telemetry via Darwin Mach APIs.
+  - Live **CPU%**, **Memory (MB)** telemetry via Darwin Mach APIs, and a **Waveform Buffer** usage indicator (`mm:ss / 15:00`, retained sample count, and progress bar).
   - Persistent window frames and application state via `UserDefaults`.
   - Custom generated `AppIcon.icns`.
 
