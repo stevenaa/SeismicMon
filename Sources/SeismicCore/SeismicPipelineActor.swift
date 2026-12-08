@@ -46,7 +46,7 @@ public struct WaveformSnapshot: Sendable {
         packetCount: 0,
         bufferedSamples: 0,
         bufferedSeconds: 0,
-        bufferRetentionSeconds: 900
+        bufferRetentionSeconds: 600
     )
 }
 
@@ -54,8 +54,8 @@ public struct WaveformSnapshot: Sendable {
 /// for smooth continuous scrolling, computes STA/LTA + RMS stats, and decimates
 /// visible samples off the main thread.
 public actor SeismicPipelineActor {
-    private let buffer = WaveformBuffer(retentionSeconds: 900)
-    private let filteredBuffer = WaveformBuffer(retentionSeconds: 900)
+    private let buffer = WaveformBuffer(retentionSeconds: 600)
+    private let filteredBuffer = WaveformBuffer(retentionSeconds: 600)
     private var streamingFilter = SeismicFilter.StreamingFilter(spec: .none, sampleRate: 20.0)
     private var hasInitializedFilter = false
     private var packetCount: Int = 0

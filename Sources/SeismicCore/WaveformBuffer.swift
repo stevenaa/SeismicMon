@@ -75,7 +75,7 @@ public final class WaveformBuffer: @unchecked Sendable {
         return min(retentionSeconds, max(0, newest.timeIntervalSince(oldest)))
     }
 
-    public init(retentionSeconds: TimeInterval = 900) {
+    public init(retentionSeconds: TimeInterval = 600) {
         self.retentionSeconds = retentionSeconds
     }
 

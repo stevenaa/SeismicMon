@@ -8,7 +8,7 @@ A native macOS SwiftUI + Metal application for monitoring real-time online seism
   - WebSocket-first SeedLink (`wss://<host>/seedlink`, `SeedLink3.1`) with automatic fallback to native `Network.framework` (`NWConnection`) TCP (`host:port`, TLS on port `18500`), 120s `TIME` backfill, 520-byte packet framing (`SL` data records and `SLINFO` miniSEED XML), and automatic FDSNWS channel discovery fallback.
   - Full miniSEED 2.4 parser supporting **Steim-1**, **Steim-2**, Int16, Int32, Float32, and Float64 encodings, plus Blockette 1000/1001.
 - **Metal GPU Waveform Renderer & Multi-Station Tracking (Up to 6)**
-  - Hardware-accelerated `MTKView` (`Metal` / `MetalKit`) waveform rendering sharing a single `MTLDevice`, `MTLCommandQueue`, and compiled MSL `MTLRenderPipelineState` across all waveform panes, with reusable `MTLBuffer` and persistent vertex storage, gridlines, UTC timestamps, STA/LTA trigger markers, and hover sample inspection.
+  - Hardware-accelerated `MTKView` (`Metal` / `MetalKit`) waveform rendering sharing a single `MTLDevice`, `MTLCommandQueue`, and compiled MSL `MTLRenderPipelineState` across all waveform panes, with reusable `MTLBuffer` and persistent vertex storage, selectable `30s / 1m / 5m / 10m` time windows, gridlines, UTC timestamps, STA/LTA trigger markers, and hover sample inspection.
   - Background `SeismicPipelineActor` handles sample buffering, per-station independent 2nd-order Butterworth IIR filtering (**Auto** by channel type `HHZ`/`BHZ`/`LHZ`, manual presets, or **Off**) with a 10s off-screen warm-up margin, time-anchored min/max decimation for glitch-free left-edge scrolling, single-pass RMS/peak-to-peak stats, and steady `1×` real-time drum-recorder playout pacing.
   - **Multi-Station Tracking (`1–6 Stations` picker)** streams and displays up to 6 stations simultaneously with parallel `withTaskGroup` playout ticks, independent `SeismicPipelineActor` pipelines, per-waveform headers and filter pickers, `#1`–`#6` map assignment and color-coded markers, Settings configuration, and dynamic vertical fill.
 - **Automatic STA/LTA & USGS 24-Hour Earthquakes**
@@ -24,7 +24,7 @@ A native macOS SwiftUI + Metal application for monitoring real-time online seism
   - Live **Local** and **UTC** clocks in the sidebar.
   - **Server Connection Inspector** window showing live protocol transcript and decoded packet feed.
   - **System / Dark / Light** theme selector in Settings.
-  - Live **CPU%**, **Memory (MB)** telemetry via Darwin Mach APIs, and a **Waveform Buffer** usage indicator (`mm:ss / 15:00`, retained sample count, and progress bar).
+  - Live **CPU%**, **Memory (MB)** telemetry via Darwin Mach APIs, and a **Waveform Buffer** usage indicator (`mm:ss / 10:00`, retained sample count, and progress bar).
   - Persistent window frames and application state via `UserDefaults`.
   - Custom generated `AppIcon.icns`.
 

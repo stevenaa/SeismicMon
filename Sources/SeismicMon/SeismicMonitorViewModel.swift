@@ -202,7 +202,7 @@ public enum TimeWindowOption: TimeInterval, CaseIterable, Identifiable, Sendable
     case thirtySeconds = 30
     case oneMinute = 60
     case fiveMinutes = 300
-    case fifteenMinutes = 900
+    case tenMinutes = 600
 
     public var id: TimeInterval { rawValue }
 
@@ -211,7 +211,7 @@ public enum TimeWindowOption: TimeInterval, CaseIterable, Identifiable, Sendable
         case .thirtySeconds: return "30s"
         case .oneMinute: return "1m"
         case .fiveMinutes: return "5m"
-        case .fifteenMinutes: return "15m"
+        case .tenMinutes: return "10m"
         }
     }
 }
@@ -341,7 +341,7 @@ public final class SeismicMonitorViewModel {
     public private(set) var latencySeconds: Double?
     public private(set) var bufferedSamples: Int = 0
     public private(set) var bufferedSeconds: TimeInterval = 0
-    public private(set) var bufferRetentionSeconds: TimeInterval = 900
+    public private(set) var bufferRetentionSeconds: TimeInterval = 600
     public private(set) var visibleSamples: [WaveformSample] = []
     public private(set) var spectrogram: SpectrogramData = .empty
     public private(set) var stats: WaveformStats = .empty
