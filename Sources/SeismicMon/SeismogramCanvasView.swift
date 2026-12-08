@@ -41,14 +41,15 @@ struct SeismogramCanvasView: View {
                 }
 
                 if samples.isEmpty {
-                    VStack(spacing: 8) {
+                    VStack(spacing: geo.size.height < 130 ? 4 : 8) {
                         Image(systemName: "waveform.path.ecg")
-                            .font(.system(size: 36, weight: .light))
+                            .font(.system(size: geo.size.height < 130 ? 22 : 36, weight: .light))
                             .foregroundStyle(Color.white.opacity(0.55))
                         Text("Waiting for seismic waveform data...")
-                            .font(.callout)
+                            .font(geo.size.height < 130 ? .caption : .callout)
                             .foregroundStyle(Color.white.opacity(0.65))
                     }
+                    .padding(.bottom, 12)
                 }
             }
             .contentShape(Rectangle())

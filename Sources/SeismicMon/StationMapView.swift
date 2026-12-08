@@ -257,6 +257,13 @@ final class CachedTileOverlay: MKTileOverlay, @unchecked Sendable {
     }
 }
 
+@MainActor
+private final class CachedMapHolder {
+    static let shared = CachedMapHolder()
+    var mapView: MKMapView?
+    var coordinator: NativeStationMKMapView.Coordinator?
+}
+
 private struct NativeStationMKMapView: NSViewRepresentable {
     let stations: [SeismicStation]
     let stationsVersion: Int
@@ -319,10 +326,22 @@ private struct NativeStationMKMapView: NSViewRepresentable {
     }
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onSelect: onSelect, onSelectEarthquake: onSelectEarthquake)
+        if let existing = CachedMapHolder.shared.coordinator {
+            existing.onSelect = onSelect
+            existing.onSelectEarthquake = onSelectEarthquake
+            return existing
+        }
+        let coord = Coordinator(onSelect: onSelect, onSelectEarthquake: onSelectEarthquake)
+        CachedMapHolder.shared.coordinator = coord
+        return coord
     }
 
     func makeNSView(context: Context) -> MKMapView {
+        if let existing = CachedMapHolder.shared.mapView {
+            existing.delegate = context.coordinator
+            context.coordinator.markerView?.needsDisplay = true
+            return existing
+        }
         let mapView = MKMapView()
         applyMapStyle(mapStyle, to: mapView)
         context.coordinator.lastMapStyle = mapStyle
@@ -345,6 +364,7 @@ private struct NativeStationMKMapView: NSViewRepresentable {
             ),
             animated: false
         )
+        CachedMapHolder.shared.mapView = mapView
         return mapView
     }
 
@@ -637,29 +657,30 @@ struct StationMapView: View {
 
                 // Top overlay bar: search, sort, list toggle & refresh all stations
                 VStack {
-                    HStack(spacing: 8) {
-                        HStack(spacing: 5) {
-                            Image(systemName: "magnifyingglass")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            TextField("Filter stations (e.g. ANMO, CA, IU)...", text: $vm.stationSearchText)
-                                .textFieldStyle(.plain)
-                                .font(.caption)
-                                .frame(minWidth: 70, idealWidth: 130, maxWidth: 180)
-                            if !vm.stationSearchText.isEmpty {
-                                Button {
-                                    vm.stationSearchText = ""
-                                } label: {
-                                    Image(systemName: "xmark.circle.fill")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            HStack(spacing: 5) {
+                                Image(systemName: "magnifyingglass")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                TextField("Filter stations...", text: $vm.stationSearchText)
+                                    .textFieldStyle(.plain)
+                                    .font(.caption)
+                                    .frame(width: 110)
+                                if !vm.stationSearchText.isEmpty {
+                                    Button {
+                                        vm.stationSearchText = ""
+                                    } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .buttonStyle(.plain)
                                 }
-                                .buttonStyle(.plain)
                             }
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                        .background(mapOverlayFill, in: RoundedRectangle(cornerRadius: 7))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(mapOverlayFill, in: RoundedRectangle(cornerRadius: 7))
 
                         Menu {
                             ForEach(StationSortOption.allCases) { opt in
@@ -744,9 +765,10 @@ struct StationMapView: View {
                             .help("Choose which station slot (#1–#\(vm.trackedStationCount)) receives the next map click")
                         }
 
-                        Spacer()
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.top, 10)
                     }
-                    .padding(10)
 
                     if let quake = vm.selectedEarthquake {
                         HStack {
@@ -759,12 +781,13 @@ struct StationMapView: View {
                     Spacer()
 
                     // Bottom-left Legend & Layer Toggles + Bottom-right Center / Zoom controls
-                    HStack(alignment: .bottom) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            if vm.showEarthquakes {
-                                earthquakeMagnitudeLegend
-                            }
-                            HStack(spacing: 6) {
+                    HStack(alignment: .bottom, spacing: 8) {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            VStack(alignment: .leading, spacing: 6) {
+                                if vm.showEarthquakes {
+                                    earthquakeMagnitudeLegend
+                                }
+                                HStack(spacing: 6) {
                             Button {
                                 vm.showStationsOnMap.toggle()
                             } label: {
@@ -808,11 +831,11 @@ struct StationMapView: View {
                             .tint(vm.showEarthquakes ? .red : .secondary)
                             .background(mapOverlayFill, in: RoundedRectangle(cornerRadius: 7))
                             .help("Show or hide 24-hour USGS earthquakes on map")
+                                }
+                            }
                         }
-                        }
-                        .padding(10)
-
-                        Spacer()
+                        .padding(.leading, 10)
+                        .padding(.bottom, 10)
 
                         VStack(spacing: 4) {
                             Button {
@@ -888,7 +911,7 @@ struct StationMapView: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 7))
+        .background(mapOverlayFill, in: RoundedRectangle(cornerRadius: 7))
         .overlay(
             RoundedRectangle(cornerRadius: 7)
                 .stroke(Color.primary.opacity(0.14), lineWidth: 0.5)

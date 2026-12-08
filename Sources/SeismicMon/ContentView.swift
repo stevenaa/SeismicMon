@@ -10,7 +10,7 @@ struct ContentView: View {
                 SidebarView(vm: vm)
                     .frame(minWidth: 270, idealWidth: 295, maxWidth: 340)
             }
-            mainDetail
+            MainDetailView(vm: vm)
                 .frame(minWidth: 640, maxWidth: .infinity, maxHeight: .infinity)
         }
         .preferredColorScheme(vm.appTheme.colorScheme)
@@ -18,15 +18,19 @@ struct ContentView: View {
             vm.refreshVisibleState()
         }
     }
+}
 
-    private var mainDetail: some View {
+private struct MainDetailView: View {
+    @Bindable var vm: SeismicMonitorViewModel
+
+    var body: some View {
         VStack(spacing: 12) {
             // Header bar
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 8) {
                         Circle()
-                            .fill(statusColor)
+                            .fill(vm.connectionState.statusColor)
                             .frame(width: 9, height: 9)
                         Text(vm.connectionState.label)
                             .font(.subheadline.weight(.semibold))
@@ -131,75 +135,23 @@ struct ContentView: View {
             }
 
             // Station Map (left) + Native Splitter + Waveform Windows (right)
-            if vm.showStationMap {
-                HSplitView {
+            HSplitView {
+                if vm.showStationMap {
                     StationMapView(vm: vm)
                         .frame(minWidth: 260, idealWidth: 380, maxWidth: 680, maxHeight: .infinity)
                         .clipped()
-
-                    WaveformStackView(vm: vm)
-                        .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
-                        .clipped()
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
+
                 WaveformStackView(vm: vm)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
                     .clipped()
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             // Compact Log Footer
             LogFooterView(vm: vm)
         }
         .padding(14)
-    }
-
-    private var statusColor: Color {
-        vm.connectionState.statusColor
-    }
-
-    private func labeledField(_ title: String, text: Binding<String>) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title)
-                .font(.system(size: 9, weight: .semibold))
-                .foregroundStyle(.secondary)
-            TextField(title, text: text)
-                .textFieldStyle(.roundedBorder)
-                .font(.system(.caption, design: .monospaced))
-        }
-    }
-
-    private func telemetryRow(_ label: String, value: String) -> some View {
-        HStack {
-            Text(label)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Spacer()
-            Text(value)
-                .font(.system(.caption, design: .monospaced))
-                .foregroundStyle(.primary)
-        }
-    }
-
-    private func formatTime(_ date: Date) -> String {
-        let f = DateFormatter()
-        f.dateFormat = "HH:mm:ss"
-        f.timeZone = TimeZone(secondsFromGMT: 0)
-        return f.string(from: date) + "Z"
-    }
-
-    private func formatShortTime(_ date: Date) -> String {
-        let f = DateFormatter()
-        f.dateFormat = "HH:mm"
-        f.timeZone = TimeZone(secondsFromGMT: 0)
-        return f.string(from: date) + "Z"
-    }
-
-    private func magnitudeColor(_ mag: Double) -> Color {
-        if mag >= 5.0 { return .red }
-        if mag >= 3.5 { return .orange }
-        if mag >= 2.0 { return .yellow }
-        return .cyan
     }
 }
 
