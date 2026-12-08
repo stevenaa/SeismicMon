@@ -73,23 +73,6 @@ struct ContentView: View {
                 }
                 .frame(width: 112)
                 .help("Track 1 to 6 seismic stations simultaneously")
-
-                let isExpanded = !vm.showSidebar && !vm.showStationMap
-                Button {
-                    if isExpanded {
-                        vm.showSidebar = true
-                        vm.showStationMap = true
-                    } else {
-                        vm.showSidebar = false
-                        vm.showStationMap = false
-                    }
-                } label: {
-                    Image(systemName: isExpanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-                        .font(.caption)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .help(isExpanded ? "Restore Sidebar & Map" : "Expand Waveforms to Fill Window")
             }
 
             if let alertQuake = vm.activeEarthquakeAlert {
