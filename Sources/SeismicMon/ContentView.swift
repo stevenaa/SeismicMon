@@ -78,7 +78,7 @@ private struct MainDetailView: View {
                         Text("\(count) \(count == 1 ? "Station" : "Stations")").tag(count)
                     }
                 }
-                .frame(width: 112)
+                .fixedSize()
                 .help("Track 1 to 4 seismic stations simultaneously")
             }
 
