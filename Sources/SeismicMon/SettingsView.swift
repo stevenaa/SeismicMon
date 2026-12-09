@@ -52,7 +52,7 @@ struct SettingsView: View {
             }
 
             Section("Multi-Station Tracking (Up to 6)") {
-                Stepper("Tracked Stations: \(vm.trackedStationCount)", value: $vm.trackedStationCount, in: 1...6)
+                Stepper("Tracked Stations: \(vm.trackedStationCount)", value: $vm.trackedStationCount, in: 1...4)
 
                 if vm.trackedStationCount > 1 {
                     ForEach(vm.activeExtraSlots) { slot in

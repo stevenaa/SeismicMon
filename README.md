@@ -1,4 +1,4 @@
-# SeismicMon (v1.1.0)
+# SeismicMon (v1.2.0)
 
 A native macOS SwiftUI + Metal application for monitoring real-time online seismometers over the **SeedLink v3** protocol.
 
@@ -7,10 +7,11 @@ A native macOS SwiftUI + Metal application for monitoring real-time online seism
 - **Pure-Swift SeedLink & miniSEED 2.4 Engine (`SeismicCore`)**
   - WebSocket-first SeedLink (`wss://<host>/seedlink`, `SeedLink3.1`) with automatic fallback to native `Network.framework` (`NWConnection`) TCP (`host:port`, TLS on port `18500`), 120s `TIME` backfill, 520-byte packet framing (`SL` data records and `SLINFO` miniSEED XML), and automatic FDSNWS channel discovery fallback.
   - Full miniSEED 2.4 parser supporting **Steim-1**, **Steim-2**, Int16, Int32, Float32, and Float64 encodings, plus Blockette 1000/1001.
-- **Metal GPU Waveform Renderer & Multi-Station Tracking (Up to 6)**
+- **Metal GPU Waveform Renderer & Multi-Station Tracking (Up to 4)**
   - Hardware-accelerated `MTKView` (`Metal` / `MetalKit`) waveform rendering sharing a single `MTLDevice`, `MTLCommandQueue`, and compiled MSL `MTLRenderPipelineState` across all waveform panes, with reusable `MTLBuffer` and persistent vertex storage, selectable `30s / 1m / 5m / 10m` time windows, gridlines, UTC timestamps, STA/LTA trigger markers, and hover sample inspection.
   - Background `SeismicPipelineActor` handles sample buffering, per-station independent 2nd-order Butterworth IIR filtering (**Auto** by channel type `HHZ`/`BHZ`/`LHZ`, manual presets, or **Off**) with a 10s off-screen warm-up margin, time-anchored min/max decimation for glitch-free left-edge scrolling, single-pass RMS/peak-to-peak stats, and steady `1×` real-time drum-recorder playout pacing.
-  - **Multi-Station Tracking (`1–6 Stations` picker)** streams and displays up to 6 stations simultaneously with parallel `withTaskGroup` playout ticks, independent `SeismicPipelineActor` pipelines, per-waveform headers and filter pickers, `#1`–`#6` map assignment and color-coded markers, Settings configuration, and dynamic vertical fill.
+  - **Multi-Station Tracking (`1–4 Stations` picker)** streams and displays up to 4 stations simultaneously with parallel `withTaskGroup` playout ticks, independent `SeismicPipelineActor` pipelines, per-waveform headers and filter pickers, `#1`–`#4` map assignment and color-coded markers, Settings configuration, and dynamic vertical fill.
+  - **Spectrograms (Per Tracked Station)** — toggleable color-coded frequency-versus-time STFT plots (`0` to Nyquist Hz) rendered via `Metal` below each tracked station's waveform, with configurable FFT window size, auto-contrast dB scaling, and sensitivity controls to distinguish broadband earthquakes from narrowband noise.
 - **Automatic STA/LTA & USGS 24-Hour Earthquakes**
   - Recursive STA (~1s) / LTA (~30s) trigger detection (`3.5×` trigger, `1.8×` detrigger) with live trigger log and visual trace highlighting.
   - Full **USGS Earthquakes (24H)** feed (`all_day.geojson`, uncached, 60-second auto-refresh) persisted in SQLite with automatic >24-hour eviction, magnitude filtering (**All**, **M2+**, **M3+**, **M4+**, **M5+**) synced across the sidebar and map, automatic **M > 5.0** major earthquake alert banner with sound and **Focus on Map** action, independently scrollable in the sidebar, and rendered as a toggleable **Quakes** map overlay using seismic wave markers (`M`-scaled & color-coded) with a magnitude legend and clickable in-map earthquake info card (depth, coordinates, timestamp, USGS link); clicking an event in the sidebar centers the map on its epicenter.

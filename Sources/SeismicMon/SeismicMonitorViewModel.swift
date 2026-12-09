@@ -41,6 +41,7 @@ public final class TrackedStationSlot: Identifiable {
     public var activeFilterLabel: String = "Auto"
     public var latencySeconds: Double?
     public var visibleSamples: [WaveformSample] = []
+    public var spectrogram: SpectrogramData = .empty
     public var stats: WaveformStats = .empty
     public var triggerEvents: [SeismicTriggerEvent] = []
 
@@ -279,10 +280,10 @@ public final class SeismicMonitorViewModel {
     public var autoScale: Bool = true { didSet { saveState() } }
     public var manualHalfRange: Double = 2000 { didSet { saveState() } }
 
-    // Multi-station tracking (1 to 6 stations)
+    // Multi-station tracking (1 to 4 stations)
     public var trackedStationCount: Int = 1 {
         didSet {
-            let clamped = min(6, max(1, trackedStationCount))
+            let clamped = min(4, max(1, trackedStationCount))
             if clamped != trackedStationCount {
                 trackedStationCount = clamped
                 return
@@ -638,7 +639,7 @@ public final class SeismicMonitorViewModel {
             manualHalfRange = savedRange
         }
         if defaults.object(forKey: StateKeys.trackedStationCount) != nil {
-            trackedStationCount = min(6, max(1, defaults.integer(forKey: StateKeys.trackedStationCount)))
+            trackedStationCount = min(4, max(1, defaults.integer(forKey: StateKeys.trackedStationCount)))
         } else if defaults.bool(forKey: StateKeys.secondStationEnabled) {
             trackedStationCount = 2
         }
@@ -989,6 +990,7 @@ public final class SeismicMonitorViewModel {
         bufferedSeconds = 0
         for slot in extraSlots {
             slot.visibleSamples = []
+            slot.spectrogram = .empty
             slot.stats = .empty
             slot.triggerEvents = []
         }
@@ -1242,6 +1244,10 @@ public final class SeismicMonitorViewModel {
                 guard let self else { break }
                 let win = self.timeWindow.rawValue
                 let fMode = self.filterMode
+                let wantSpec = self.showSpectrogram
+                let fftSize = self.spectrogramFFTSize.rawValue
+                let specAuto = self.spectrogramAutoScale
+                let specSens = self.spectrogramSensitivity
                 let activeSlots = self.activeExtraSlots
                 let maxPts = activeSlots.count > 1 ? 1024 : 2048
                 let primaryPipe = self.pipeline
@@ -1256,7 +1262,10 @@ public final class SeismicMonitorViewModel {
                             speedMultiplier: 1.0,
                             windowSeconds: win,
                             filterMode: fMode,
-                            includeSpectrogram: false,
+                            includeSpectrogram: wantSpec,
+                            spectrogramFFTSize: fftSize,
+                            spectrogramAutoScale: specAuto,
+                            spectrogramSensitivity: specSens,
                             maxDisplayPoints: maxPts
                         )
                         return (0, snap)
@@ -1268,7 +1277,10 @@ public final class SeismicMonitorViewModel {
                                 speedMultiplier: 1.0,
                                 windowSeconds: win,
                                 filterMode: slotFilter,
-                                includeSpectrogram: false,
+                                includeSpectrogram: wantSpec,
+                                spectrogramFFTSize: fftSize,
+                                spectrogramAutoScale: specAuto,
+                                spectrogramSensitivity: specSens,
                                 maxDisplayPoints: maxPts
                             )
                             return (idx, snap)
@@ -1303,8 +1315,19 @@ public final class SeismicMonitorViewModel {
         slot.filterMode = mode
         saveState()
         let win = timeWindow.rawValue
+        let wantSpec = showSpectrogram
+        let fftSize = spectrogramFFTSize.rawValue
+        let specAuto = spectrogramAutoScale
+        let specSens = spectrogramSensitivity
         Task {
-            let snap = await slot.pipeline.snapshot(windowSeconds: win, filterMode: mode, includeSpectrogram: false)
+            let snap = await slot.pipeline.snapshot(
+                windowSeconds: win,
+                filterMode: mode,
+                includeSpectrogram: wantSpec,
+                spectrogramFFTSize: fftSize,
+                spectrogramAutoScale: specAuto,
+                spectrogramSensitivity: specSens
+            )
             self.applySlotSnapshot(snap, to: slot)
         }
     }
@@ -1312,8 +1335,19 @@ public final class SeismicMonitorViewModel {
     public func refreshPrimaryVisibleState() {
         let win = timeWindow.rawValue
         let fMode = filterMode
+        let wantSpec = showSpectrogram
+        let fftSize = spectrogramFFTSize.rawValue
+        let specAuto = spectrogramAutoScale
+        let specSens = spectrogramSensitivity
         Task {
-            let snap = await pipeline.snapshot(windowSeconds: win, filterMode: fMode, includeSpectrogram: false)
+            let snap = await pipeline.snapshot(
+                windowSeconds: win,
+                filterMode: fMode,
+                includeSpectrogram: wantSpec,
+                spectrogramFFTSize: fftSize,
+                spectrogramAutoScale: specAuto,
+                spectrogramSensitivity: specSens
+            )
             self.applySnapshot(snap)
         }
     }
@@ -1321,7 +1355,7 @@ public final class SeismicMonitorViewModel {
     public func refreshVisibleState() {
         let win = timeWindow.rawValue
         let fMode = filterMode
-        let wantSpec = false
+        let wantSpec = showSpectrogram
         let fftSize = spectrogramFFTSize.rawValue
         let specAuto = spectrogramAutoScale
         let specSens = spectrogramSensitivity
@@ -1330,7 +1364,14 @@ public final class SeismicMonitorViewModel {
             let snap = await pipeline.snapshot(windowSeconds: win, filterMode: fMode, includeSpectrogram: wantSpec, spectrogramFFTSize: fftSize, spectrogramAutoScale: specAuto, spectrogramSensitivity: specSens)
             self.applySnapshot(snap)
             for slot in activeSlots {
-                let snap2 = await slot.pipeline.snapshot(windowSeconds: win, filterMode: slot.filterMode, includeSpectrogram: false)
+                let snap2 = await slot.pipeline.snapshot(
+                    windowSeconds: win,
+                    filterMode: slot.filterMode,
+                    includeSpectrogram: wantSpec,
+                    spectrogramFFTSize: fftSize,
+                    spectrogramAutoScale: specAuto,
+                    spectrogramSensitivity: specSens
+                )
                 self.applySlotSnapshot(snap2, to: slot)
             }
         }
@@ -1343,6 +1384,7 @@ public final class SeismicMonitorViewModel {
         slot.activeFilterLabel = snap.activeFilterLabel
         slot.latencySeconds = snap.latencySeconds
         slot.visibleSamples = snap.samples
+        slot.spectrogram = snap.spectrogram
         slot.stats = snap.stats
         slot.triggerEvents = snap.triggerEvents
     }

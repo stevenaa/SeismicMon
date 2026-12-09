@@ -70,13 +70,16 @@ private struct MainDetailView: View {
                 Toggle("Map", isOn: $vm.showStationMap)
                     .toggleStyle(.checkbox)
 
+                Toggle("Spectrogram", isOn: $vm.showSpectrogram)
+                    .toggleStyle(.checkbox)
+
                 Picker("Stations", selection: $vm.trackedStationCount) {
-                    ForEach(1...6, id: \.self) { count in
+                    ForEach(1...4, id: \.self) { count in
                         Text("\(count) \(count == 1 ? "Station" : "Stations")").tag(count)
                     }
                 }
                 .frame(width: 112)
-                .help("Track 1 to 6 seismic stations simultaneously")
+                .help("Track 1 to 4 seismic stations simultaneously")
             }
 
             if let alertQuake = vm.activeEarthquakeAlert {
@@ -526,7 +529,8 @@ private struct WaveformStackView: View {
             GeometryReader { geo in
                 let count = CGFloat(max(1, vm.trackedStationCount))
                 let totalSpacing = CGFloat(max(0, vm.trackedStationCount - 1)) * 6
-                let slotHeight = max(120, (geo.size.height - totalSpacing) / count)
+                let minSlotH: CGFloat = vm.showSpectrogram ? 210 : 120
+                let slotHeight = max(minSlotH, (geo.size.height - totalSpacing) / count)
                 ScrollView {
                     LazyVStack(spacing: 6) {
                         primaryWaveformPane
@@ -583,6 +587,18 @@ private struct WaveformStackView: View {
                 manualHalfRange: vm.manualHalfRange
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            if vm.showSpectrogram {
+                SpectrogramView(
+                    spectrogram: vm.spectrogram,
+                    timeWindow: vm.timeWindow.rawValue,
+                    fftSize: $vm.spectrogramFFTSize,
+                    autoScale: $vm.spectrogramAutoScale,
+                    sensitivity: $vm.spectrogramSensitivity
+                )
+                .frame(height: vm.trackedStationCount == 1 ? 140 : 95)
+                .padding(.top, 4)
+            }
         }
     }
 
@@ -632,6 +648,18 @@ private struct WaveformStackView: View {
                 manualHalfRange: vm.manualHalfRange
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            if vm.showSpectrogram {
+                SpectrogramView(
+                    spectrogram: slot.spectrogram,
+                    timeWindow: vm.timeWindow.rawValue,
+                    fftSize: $vm.spectrogramFFTSize,
+                    autoScale: $vm.spectrogramAutoScale,
+                    sensitivity: $vm.spectrogramSensitivity
+                )
+                .frame(height: vm.trackedStationCount <= 2 ? 105 : 95)
+                .padding(.top, 4)
+            }
         }
     }
 }

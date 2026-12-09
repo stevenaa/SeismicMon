@@ -24,26 +24,22 @@ struct SpectrogramView: View {
 
                 let plotW = max(10, geo.size.width - leftPad - rightPad)
                 let plotH = max(10, geo.size.height - topPad - bottomPad)
-                let nyquist = spectrogram.nyquistHz
+                let maxHz = max(1.0, spectrogram.nyquistHz > 0 ? spectrogram.nyquistHz : 10.0)
 
                 if !spectrogram.columns.isEmpty && spectrogram.freqBins > 0 {
-                    let visibleRatio = min(1.0, max(0.05, nyquist / displayMaxHz))
-                    let imageH = plotH * CGFloat(visibleRatio)
-                    let bottomY = topPad + plotH
-
                     MetalSpectrogramCanvas(spectrogram: spectrogram)
-                        .frame(width: plotW, height: imageH)
-                        .position(x: leftPad + plotW / 2, y: bottomY - imageH / 2)
+                        .frame(width: plotW, height: plotH)
+                        .position(x: leftPad + plotW / 2, y: topPad + plotH / 2)
                 } else {
                     Text("Collecting samples for spectrogram...")
                         .font(.caption)
                         .foregroundStyle(Color.white.opacity(0.6))
                 }
 
-                // Frequency Y-axis labels (0 to 50 Hz)
+                // Frequency Y-axis labels (0 to Nyquist Hz)
                 ForEach([1.0, 0.5, 0.0], id: \.self) { frac in
                     let y = topPad + CGFloat(1.0 - frac) * plotH
-                    Text(String(format: "%.0f Hz", displayMaxHz * frac))
+                    Text(String(format: "%.0f Hz", maxHz * frac))
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundStyle(Color.white.opacity(0.65))
                         .frame(width: leftPad - 8, alignment: .trailing)
@@ -54,7 +50,7 @@ struct SpectrogramView: View {
                 VStack {
                     HStack(spacing: 8) {
                         Spacer()
-                        Text("SPECTROGRAM (0–\(Int(displayMaxHz)) Hz)")
+                        Text("SPECTROGRAM (0–\(Int(maxHz.rounded())) Hz)")
                             .font(.system(size: 9, weight: .semibold, design: .monospaced))
                             .foregroundStyle(Color.white.opacity(0.75))
 
