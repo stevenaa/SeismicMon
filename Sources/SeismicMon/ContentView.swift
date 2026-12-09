@@ -653,9 +653,18 @@ private struct WaveformStackView: View {
                 SpectrogramView(
                     spectrogram: slot.spectrogram,
                     timeWindow: vm.timeWindow.rawValue,
-                    fftSize: $vm.spectrogramFFTSize,
-                    autoScale: $vm.spectrogramAutoScale,
-                    sensitivity: $vm.spectrogramSensitivity
+                    fftSize: Binding(
+                        get: { slot.spectrogramFFTSize },
+                        set: { slot.spectrogramFFTSize = $0; vm.refreshSlotVisibleState(slot) }
+                    ),
+                    autoScale: Binding(
+                        get: { slot.spectrogramAutoScale },
+                        set: { slot.spectrogramAutoScale = $0; vm.refreshSlotVisibleState(slot) }
+                    ),
+                    sensitivity: Binding(
+                        get: { slot.spectrogramSensitivity },
+                        set: { slot.spectrogramSensitivity = $0; vm.refreshSlotVisibleState(slot) }
+                    )
                 )
                 .frame(height: vm.trackedStationCount <= 2 ? 105 : 95)
                 .padding(.top, 4)
