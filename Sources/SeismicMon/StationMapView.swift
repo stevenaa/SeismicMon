@@ -52,21 +52,27 @@ final class MapMarkerView: NSView {
         guard let mapView, let ctx = NSGraphicsContext.current?.cgContext else { return }
         let visible = bounds.insetBy(dx: -40, dy: -40)
 
-        // 1. All-station dots (one batched path; 1 pt stroke inset half a point to stay crisp)
+        // 1. All-station seismometer triangles (one batched path)
         if !stations.isEmpty {
-            let d: CGFloat = 8
+            let halfW: CGFloat = 5
+            let topY: CGFloat = -5
+            let botY: CGFloat = 4
             let path = CGMutablePath()
             for st in stations {
                 let p = screenPoint(lat: st.latitude, lon: st.longitude, in: mapView)
                 guard visible.contains(p) else { continue }
-                path.addEllipse(in: CGRect(x: p.x - d / 2 + 0.5, y: p.y - d / 2 + 0.5, width: d - 1, height: d - 1))
+                path.move(to: CGPoint(x: p.x, y: p.y + topY))
+                path.addLine(to: CGPoint(x: p.x + halfW, y: p.y + botY))
+                path.addLine(to: CGPoint(x: p.x - halfW, y: p.y + botY))
+                path.closeSubpath()
             }
             ctx.addPath(path)
             ctx.setFillColor(NSColor.systemOrange.cgColor)
             ctx.fillPath()
             ctx.addPath(path)
-            ctx.setStrokeColor(NSColor.black.withAlphaComponent(0.70).cgColor)
+            ctx.setStrokeColor(NSColor.black.withAlphaComponent(0.75).cgColor)
             ctx.setLineWidth(1)
+            ctx.setLineJoin(.round)
             ctx.strokePath()
         }
 
@@ -115,7 +121,7 @@ final class MapMarkerView: NSView {
             ctx.strokePath()
         }
 
-        // 3. Selected / tracked stations: larger dot + code label beneath
+        // 3. Selected / tracked stations: seismometer triangle with trace + code label beneath
         let labelW: CGFloat = 68
         let labelH: CGFloat = 14
         let paragraph = NSMutableParagraphStyle()
@@ -123,15 +129,35 @@ final class MapMarkerView: NSView {
         for h in highlights {
             let p = screenPoint(lat: h.station.latitude, lon: h.station.longitude, in: mapView)
             guard visible.contains(p) else { continue }
-            let d: CGFloat = 14
-            let dot = CGRect(x: p.x - d / 2 + 1, y: p.y - d / 2 + 1, width: d - 2, height: d - 2)
-            ctx.setFillColor(h.color.cgColor)
-            ctx.fillEllipse(in: dot)
-            ctx.setStrokeColor(NSColor.white.cgColor)
-            ctx.setLineWidth(2)
-            ctx.strokeEllipse(in: dot)
 
-            let labelRect = CGRect(x: p.x - labelW / 2, y: p.y + d / 2 + 2, width: labelW, height: labelH)
+            let tri = CGMutablePath()
+            tri.move(to: CGPoint(x: p.x, y: p.y - 9))
+            tri.addLine(to: CGPoint(x: p.x + 9, y: p.y + 7))
+            tri.addLine(to: CGPoint(x: p.x - 9, y: p.y + 7))
+            tri.closeSubpath()
+
+            ctx.addPath(tri)
+            ctx.setFillColor(h.color.cgColor)
+            ctx.fillPath()
+            ctx.addPath(tri)
+            ctx.setStrokeColor(NSColor.white.cgColor)
+            ctx.setLineWidth(1.5)
+            ctx.setLineJoin(.round)
+            ctx.strokePath()
+
+            // Inner white seismometer trace
+            ctx.setStrokeColor(NSColor.white.cgColor)
+            ctx.setLineWidth(1.3)
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: p.x - 4.5, y: p.y + 2))
+            ctx.addLine(to: CGPoint(x: p.x - 2.2, y: p.y + 2))
+            ctx.addLine(to: CGPoint(x: p.x - 0.6, y: p.y - 2.5))
+            ctx.addLine(to: CGPoint(x: p.x + 1.0, y: p.y + 4.5))
+            ctx.addLine(to: CGPoint(x: p.x + 2.4, y: p.y + 2))
+            ctx.addLine(to: CGPoint(x: p.x + 4.5, y: p.y + 2))
+            ctx.strokePath()
+
+            let labelRect = CGRect(x: p.x - labelW / 2, y: p.y + 9, width: labelW, height: labelH)
             NSColor.black.withAlphaComponent(0.76).setFill()
             NSBezierPath(roundedRect: labelRect, xRadius: 3, yRadius: 3).fill()
             let attrs: [NSAttributedString.Key: Any] = [
@@ -262,6 +288,22 @@ private final class CachedMapHolder {
     static let shared = CachedMapHolder()
     var mapView: MKMapView?
     var coordinator: NativeStationMKMapView.Coordinator?
+    weak var compassButton: MKCompassButton?
+}
+
+private struct NativeMapCompassView: NSViewRepresentable {
+    func makeNSView(context: Context) -> MKCompassButton {
+        let compass = MKCompassButton(mapView: CachedMapHolder.shared.mapView)
+        compass.compassVisibility = .visible
+        CachedMapHolder.shared.compassButton = compass
+        return compass
+    }
+
+    func updateNSView(_ nsView: MKCompassButton, context: Context) {
+        if nsView.mapView !== CachedMapHolder.shared.mapView {
+            nsView.mapView = CachedMapHolder.shared.mapView
+        }
+    }
 }
 
 private struct NativeStationMKMapView: NSViewRepresentable {
@@ -347,7 +389,7 @@ private struct NativeStationMKMapView: NSViewRepresentable {
         context.coordinator.lastMapStyle = mapStyle
         context.coordinator.lastMapCacheVersion = mapCacheVersion
         mapView.showsZoomControls = false
-        mapView.showsCompass = true
+        mapView.showsCompass = false
         mapView.delegate = context.coordinator
         let marker = MapMarkerView(frame: mapView.bounds)
         marker.autoresizingMask = [.width, .height]
@@ -365,6 +407,7 @@ private struct NativeStationMKMapView: NSViewRepresentable {
             animated: false
         )
         CachedMapHolder.shared.mapView = mapView
+        CachedMapHolder.shared.compassButton?.mapView = mapView
         return mapView
     }
 
@@ -770,18 +813,19 @@ struct StationMapView: View {
                         .padding(.top, 10)
                     }
 
-                    if let quake = vm.selectedEarthquake {
-                        HStack {
+                    HStack(alignment: .top, spacing: 8) {
+                        if let quake = vm.selectedEarthquake {
                             earthquakeInfoCard(quake)
-                            Spacer()
                         }
-                        .padding(.horizontal, 10)
+                        Spacer()
+                        mapControlsStack
                     }
+                    .padding(.horizontal, 10)
 
                     Spacer()
 
-                    // Bottom-left Legend & Layer Toggles + Bottom-right Center / Zoom controls
-                    HStack(alignment: .bottom, spacing: 8) {
+                    // Bottom-left Legend & Layer Toggles
+                    HStack(alignment: .bottom) {
                         ScrollView(.horizontal, showsIndicators: false) {
                             VStack(alignment: .leading, spacing: 6) {
                                 if vm.showEarthquakes {
@@ -834,60 +878,8 @@ struct StationMapView: View {
                                 }
                             }
                         }
-                        .padding(.leading, 10)
+                        .padding(.horizontal, 10)
                         .padding(.bottom, 10)
-
-                        VStack(spacing: 4) {
-                            Button {
-                                zoomState.pendingCommand = .centerSelected
-                            } label: {
-                                Image(systemName: "scope")
-                                    .frame(width: 26, height: 24)
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(vm.selectedStationID == nil)
-                            .help("Center Map on Selected Station")
-
-                            Divider().frame(width: 20)
-
-                            Button {
-                                zoomState.pendingCommand = .zoomIn
-                            } label: {
-                                Image(systemName: "plus")
-                                    .frame(width: 26, height: 24)
-                            }
-                            .buttonStyle(.plain)
-                            .help("Zoom In")
-
-                            Divider().frame(width: 20)
-
-                            Button {
-                                zoomState.pendingCommand = .zoomOut
-                            } label: {
-                                Image(systemName: "minus")
-                                    .frame(width: 26, height: 24)
-                            }
-                            .buttonStyle(.plain)
-                            .help("Zoom Out")
-
-                            Divider().frame(width: 20)
-
-                            Button {
-                                zoomState.pendingCommand = .resetWorld
-                            } label: {
-                                Image(systemName: "globe")
-                                    .frame(width: 26, height: 24)
-                            }
-                            .buttonStyle(.plain)
-                            .help("Reset World View")
-                        }
-                        .padding(4)
-                        .background(mapOverlayFill, in: RoundedRectangle(cornerRadius: 8))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8)
-                                .stroke(Color.white.opacity(0.15), lineWidth: 1)
-                        )
-                        .padding(10)
                     }
                 }
             }
@@ -897,6 +889,64 @@ struct StationMapView: View {
                 .stroke(Color.primary.opacity(0.14), lineWidth: 1)
                 .allowsHitTesting(false)
         )
+    }
+
+    private var mapControlsStack: some View {
+        VStack(spacing: 8) {
+            NativeMapCompassView()
+                .frame(width: 36, height: 36)
+
+            VStack(spacing: 4) {
+                Button {
+                    zoomState.pendingCommand = .centerSelected
+                } label: {
+                    Image(systemName: "scope")
+                        .frame(width: 26, height: 24)
+                }
+                .buttonStyle(.plain)
+                .disabled(vm.selectedStationID == nil)
+                .help("Center Map on Selected Station")
+
+                Divider().frame(width: 20)
+
+                Button {
+                    zoomState.pendingCommand = .zoomIn
+                } label: {
+                    Image(systemName: "plus")
+                        .frame(width: 26, height: 24)
+                }
+                .buttonStyle(.plain)
+                .help("Zoom In")
+
+                Divider().frame(width: 20)
+
+                Button {
+                    zoomState.pendingCommand = .zoomOut
+                } label: {
+                    Image(systemName: "minus")
+                        .frame(width: 26, height: 24)
+                }
+                .buttonStyle(.plain)
+                .help("Zoom Out")
+
+                Divider().frame(width: 20)
+
+                Button {
+                    zoomState.pendingCommand = .resetWorld
+                } label: {
+                    Image(systemName: "globe")
+                        .frame(width: 26, height: 24)
+                }
+                .buttonStyle(.plain)
+                .help("Reset World View")
+            }
+            .padding(4)
+            .background(mapOverlayFill, in: RoundedRectangle(cornerRadius: 8))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(Color.white.opacity(0.15), lineWidth: 1)
+            )
+        }
     }
 
     private var earthquakeMagnitudeLegend: some View {
