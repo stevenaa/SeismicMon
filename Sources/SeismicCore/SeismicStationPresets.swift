@@ -6,7 +6,7 @@ public struct SeedLinkEndpoint: Hashable, Identifiable, Sendable {
     public let host: String
     public let port: UInt16
 
-    public init(name: String, host: String, port: UInt16 = 18000) {
+    public init(name: String, host: String, port: UInt16 = 443) {
         self.name = name
         self.host = host
         self.port = port
@@ -15,25 +15,25 @@ public struct SeedLinkEndpoint: Hashable, Identifiable, Sendable {
     public static let earthScope = SeedLinkEndpoint(
         name: "EarthScope / IRIS (Primary)",
         host: "rtserve.earthscope.org",
-        port: 18000
+        port: 443
     )
 
     public static let irisLegacy = SeedLinkEndpoint(
         name: "IRIS DMC (Legacy Alias)",
         host: "rtserve.iris.washington.edu",
-        port: 18000
+        port: 443
     )
 
     public static let raspberryShake = SeedLinkEndpoint(
         name: "Raspberry Shake",
         host: "caps.raspberryshakedata.com",
-        port: 18000
+        port: 443
     )
 
     public static let geofon = SeedLinkEndpoint(
         name: "GEOFON (GFZ Potsdam)",
         host: "geofon.gfz-potsdam.de",
-        port: 18000
+        port: 443
     )
 
     public static let allEndpoints: [SeedLinkEndpoint] = [

@@ -66,7 +66,7 @@ public final class TrackedStationSlot: Identifiable {
     public init(
         index: Int,
         host: String = SeedLinkEndpoint.earthScope.host,
-        portString: String = "18000",
+        portString: String = "443",
         network: String = "IU",
         station: String = "COLA",
         location: String = "00",
@@ -246,7 +246,7 @@ public final class SeismicMonitorViewModel {
             rebuildDisplayedStations()
         }
     }
-    public var portString: String = "18000" { didSet { saveState() } }
+    public var portString: String = "443" { didSet { saveState() } }
     public var network: String = "IU" { didSet { saveState() } }
     public var station: String = "ANMO" { didSet { saveState() } }
     public var location: String = "00" { didSet { saveState() } }
@@ -530,7 +530,9 @@ public final class SeismicMonitorViewModel {
         if let v = defaults.string(forKey: StateKeys.host), !v.isEmpty {
             host = (v == "rtserve.iris.washington.edu") ? SeedLinkEndpoint.earthScope.host : v
         }
-        if let v = defaults.string(forKey: StateKeys.port), !v.isEmpty { portString = v }
+        if let v = defaults.string(forKey: StateKeys.port), !v.isEmpty {
+            portString = (v == "18000") ? "443" : v
+        }
         if let v = defaults.string(forKey: StateKeys.network), !v.isEmpty { network = v }
         if let v = defaults.string(forKey: StateKeys.station), !v.isEmpty { station = v }
         if defaults.object(forKey: StateKeys.location) != nil {
@@ -630,7 +632,7 @@ public final class SeismicMonitorViewModel {
             for item in decoded {
                 if let slot = extraSlots.first(where: { $0.index == item.index }) {
                     slot.host = item.host
-                    slot.portString = item.portString
+                    slot.portString = (item.portString == "18000") ? "443" : item.portString
                     slot.network = item.network
                     slot.station = item.station
                     slot.location = item.location
@@ -756,7 +758,7 @@ public final class SeismicMonitorViewModel {
     public func refreshStationCatalog(for explicitEndpoint: SeedLinkEndpoint? = nil) {
         guard !isLoadingStations else { return }
         let targetHost = (explicitEndpoint?.host ?? host).trimmingCharacters(in: .whitespacesAndNewlines)
-        let targetPort = explicitEndpoint?.port ?? (UInt16(portString.trimmingCharacters(in: .whitespaces)) ?? 18000)
+        let targetPort = explicitEndpoint?.port ?? (UInt16(portString.trimmingCharacters(in: .whitespaces)) ?? 443)
         let endpoint = explicitEndpoint ?? SeedLinkEndpoint(name: targetHost, host: targetHost, port: targetPort)
         isLoadingStations = true
         appendLog("Fetching all live stations from \(targetHost) SeedLink + FDSNWS...")

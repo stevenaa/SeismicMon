@@ -6,42 +6,6 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
-            Section("SeedLink Server") {
-                HStack(spacing: 8) {
-                    TextField("Host", text: $vm.host)
-                        .textFieldStyle(.roundedBorder)
-                    TextField("Port", text: $vm.portString)
-                        .textFieldStyle(.roundedBorder)
-                        .frame(width: 80)
-                }
-
-                HStack(spacing: 8) {
-                    Text("Quick Endpoints:")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    ForEach(SeedLinkEndpoint.allEndpoints) { endpoint in
-                        Button(endpoint.host) {
-                            vm.selectEndpoint(endpoint)
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                    }
-                }
-            }
-
-            Section("Stream / Channel (NSLC)") {
-                HStack(spacing: 10) {
-                    labeledField("Network", text: $vm.network)
-                    labeledField("Station", text: $vm.station)
-                    labeledField("Location", text: $vm.location)
-                    labeledField("Channel", text: $vm.channel)
-                }
-
-                Text("Active selector: \(vm.activeStreamTitle)")
-                    .font(.system(.caption, design: .monospaced))
-                    .foregroundStyle(.secondary)
-            }
-
             Section("Appearance") {
                 Picker("Theme", selection: $vm.appTheme) {
                     ForEach(AppThemeOption.allCases) { opt in
@@ -51,34 +15,32 @@ struct SettingsView: View {
                 .pickerStyle(.segmented)
             }
 
-            Section("Multi-Station Tracking (Up to 4)") {
+            Section("Tracked Stations (Up to 4)") {
                 Stepper("Tracked Stations: \(vm.trackedStationCount)", value: $vm.trackedStationCount, in: 1...4)
 
-                if vm.trackedStationCount > 1 {
-                    ForEach(vm.activeExtraSlots) { slot in
-                        @Bindable var bSlot = slot
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("Station #\(slot.index + 1) · \(slot.activeStreamTitle)")
-                                .font(.caption.bold())
-                                .foregroundStyle(vm.slotColor(for: slot.index))
+                stationBlock(
+                    title: "Station #1 · \(vm.activeStreamTitle)",
+                    accent: vm.slotColor(for: 0),
+                    host: $vm.host,
+                    portString: $vm.portString,
+                    network: $vm.network,
+                    station: $vm.station,
+                    location: $vm.location,
+                    channel: $vm.channel
+                )
 
-                            HStack(spacing: 8) {
-                                TextField("Host", text: $bSlot.host)
-                                    .textFieldStyle(.roundedBorder)
-                                TextField("Port", text: $bSlot.portString)
-                                    .textFieldStyle(.roundedBorder)
-                                    .frame(width: 80)
-                            }
-
-                            HStack(spacing: 10) {
-                                labeledField("Network", text: $bSlot.network)
-                                labeledField("Station", text: $bSlot.station)
-                                labeledField("Location", text: $bSlot.location)
-                                labeledField("Channel", text: $bSlot.channel)
-                            }
-                        }
-                        .padding(.vertical, 4)
-                    }
+                ForEach(vm.activeExtraSlots) { slot in
+                    @Bindable var bSlot = slot
+                    stationBlock(
+                        title: "Station #\(slot.index + 1) · \(slot.activeStreamTitle)",
+                        accent: vm.slotColor(for: slot.index),
+                        host: $bSlot.host,
+                        portString: $bSlot.portString,
+                        network: $bSlot.network,
+                        station: $bSlot.station,
+                        location: $bSlot.location,
+                        channel: $bSlot.channel
+                    )
                 }
             }
 
@@ -98,6 +60,39 @@ struct SettingsView: View {
         .padding(8)
         .background(ResizableSettingsWindowAccessor())
         .preferredColorScheme(vm.appTheme.colorScheme)
+    }
+
+    private func stationBlock(
+        title: String,
+        accent: Color,
+        host: Binding<String>,
+        portString: Binding<String>,
+        network: Binding<String>,
+        station: Binding<String>,
+        location: Binding<String>,
+        channel: Binding<String>
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(.caption.bold())
+                .foregroundStyle(accent)
+
+            HStack(spacing: 8) {
+                TextField("Host", text: host)
+                    .textFieldStyle(.roundedBorder)
+                TextField("Port", text: portString)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 80)
+            }
+
+            HStack(spacing: 10) {
+                labeledField("Network", text: network)
+                labeledField("Station", text: station)
+                labeledField("Location", text: location)
+                labeledField("Channel", text: channel)
+            }
+        }
+        .padding(.vertical, 4)
     }
 
     private struct ResizableSettingsWindowAccessor: NSViewRepresentable {
