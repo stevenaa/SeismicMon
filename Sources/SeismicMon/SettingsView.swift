@@ -51,7 +51,7 @@ struct SettingsView: View {
                 .pickerStyle(.segmented)
             }
 
-            Section("Multi-Station Tracking (Up to 6)") {
+            Section("Multi-Station Tracking (Up to 4)") {
                 Stepper("Tracked Stations: \(vm.trackedStationCount)", value: $vm.trackedStationCount, in: 1...4)
 
                 if vm.trackedStationCount > 1 {
@@ -94,9 +94,24 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 520)
+        .frame(minWidth: 520, idealWidth: 560, maxWidth: .infinity, minHeight: 420, idealHeight: 580, maxHeight: .infinity)
         .padding(8)
+        .background(ResizableSettingsWindowAccessor())
         .preferredColorScheme(vm.appTheme.colorScheme)
+    }
+
+    private struct ResizableSettingsWindowAccessor: NSViewRepresentable {
+        func makeNSView(context: Context) -> NSView {
+            let view = NSView()
+            DispatchQueue.main.async {
+                if let window = view.window {
+                    window.styleMask.insert(.resizable)
+                }
+            }
+            return view
+        }
+
+        func updateNSView(_ nsView: NSView, context: Context) {}
     }
 
     private func labeledField(_ title: String, text: Binding<String>) -> some View {
