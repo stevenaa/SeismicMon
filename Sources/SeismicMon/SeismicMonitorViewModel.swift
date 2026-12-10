@@ -16,6 +16,9 @@ public struct SavedExtraSlot: Codable, Sendable {
     public var stationName: String
     public var stationID: String?
     public var filterModeRaw: String?
+    public var spectrogramFFTSizeRaw: Int?
+    public var spectrogramAutoScale: Bool?
+    public var spectrogramSensitivity: Double?
 }
 
 @MainActor
@@ -266,14 +269,11 @@ public final class SeismicMonitorViewModel {
     public var spectrogramFFTSize: SpectrogramFFTSizeOption = .fft128 { didSet { saveState(); refreshPrimaryVisibleState() } }
     public var spectrogramAutoScale: Bool = true { didSet { saveState(); refreshPrimaryVisibleState() } }
     public var spectrogramSensitivity: Double = 0.0 { didSet { saveState(); refreshPrimaryVisibleState() } }
-    public var spectrogramHeight: CGFloat = 140 { didSet { saveState() } }
     public var showFaultLines: Bool = true { didSet { saveState() } }
     public var showPlateBoundaries: Bool = true { didSet { saveState() } }
     public var showEarthquakes: Bool = true { didSet { saveState() } }
     public var mapStyle: MapStyleOption = .mutedStandard { didSet { saveState() } }
     public var mapCacheVersion: Int = 0
-    public var mapHeight: CGFloat = 240
-    public var mapWidth: CGFloat = 380
 
     // Display configuration
     public var appTheme: AppThemeOption = .dark { didSet { saveState(); applyAppAppearance() } }
@@ -310,11 +310,7 @@ public final class SeismicMonitorViewModel {
     public let extraSlots: [TrackedStationSlot] = [
         TrackedStationSlot(index: 1, network: "IU", station: "COLA", location: "00", channel: "BHZ", stationName: "College Outpost, Alaska"),
         TrackedStationSlot(index: 2, network: "IU", station: "HRV", location: "00", channel: "BHZ", stationName: "Oak Ridge, Massachusetts"),
-        TrackedStationSlot(index: 3, network: "IU", station: "KONO", location: "00", channel: "BHZ", stationName: "Kongsberg, Norway"),
-        TrackedStationSlot(index: 4, network: "IU", station: "TATO", location: "00", channel: "BHZ", stationName: "Taipei, Taiwan"),
-        TrackedStationSlot(index: 5, network: "US", station: "MVCO", location: "00", channel: "BHZ", stationName: "Mesa Verde, Colorado"),
-        TrackedStationSlot(index: 6, host: SeedLinkEndpoint.geofon.host, network: "GE", station: "RGN", location: "", channel: "HHZ", stationName: "Ruegen, Germany"),
-        TrackedStationSlot(index: 7, network: "IU", station: "ANMO", location: "00", channel: "BHZ", stationName: "Albuquerque, New Mexico")
+        TrackedStationSlot(index: 3, network: "IU", station: "KONO", location: "00", channel: "BHZ", stationName: "Kongsberg, Norway")
     ]
 
     public var activeExtraSlots: [TrackedStationSlot] {
@@ -327,9 +323,6 @@ public final class SeismicMonitorViewModel {
         case 1: return .green
         case 2: return .orange
         case 3: return .purple
-        case 4: return .pink
-        case 5: return .yellow
-        case 6: return .mint
         default: return .indigo
         }
     }
@@ -406,15 +399,12 @@ public final class SeismicMonitorViewModel {
         static let spectrogramFFTSize = "seismicmon.spectrogramFFTSize"
         static let spectrogramAutoScale = "seismicmon.spectrogramAutoScale"
         static let spectrogramSensitivity = "seismicmon.spectrogramSensitivity"
-        static let spectrogramHeight = "seismicmon.spectrogramHeight"
         static let showFaultLines = "seismicmon.showFaultLines"
         static let showPlateBoundaries = "seismicmon.showPlateBoundaries"
         static let showEarthquakes = "seismicmon.showEarthquakes"
         static let earthquakeMinMagnitude = "seismicmon.earthquakeMinMagnitude"
         static let useSatelliteMap = "seismicmon.useSatelliteMap"
         static let mapStyle = "seismicmon.mapStyle"
-        static let mapHeight = "seismicmon.mapHeight"
-        static let mapWidth = "seismicmon.mapWidth"
         static let appTheme = "seismicmon.appTheme"
         static let timeWindow = "seismicmon.timeWindow"
         static let filterMode = "seismicmon.filterMode"
@@ -494,14 +484,11 @@ public final class SeismicMonitorViewModel {
         defaults.set(spectrogramFFTSize.rawValue, forKey: StateKeys.spectrogramFFTSize)
         defaults.set(spectrogramAutoScale, forKey: StateKeys.spectrogramAutoScale)
         defaults.set(spectrogramSensitivity, forKey: StateKeys.spectrogramSensitivity)
-        defaults.set(Double(spectrogramHeight), forKey: StateKeys.spectrogramHeight)
         defaults.set(showFaultLines, forKey: StateKeys.showFaultLines)
         defaults.set(showPlateBoundaries, forKey: StateKeys.showPlateBoundaries)
         defaults.set(showEarthquakes, forKey: StateKeys.showEarthquakes)
         defaults.set(earthquakeMinMagnitude.rawValue, forKey: StateKeys.earthquakeMinMagnitude)
         defaults.set(mapStyle.rawValue, forKey: StateKeys.mapStyle)
-        defaults.set(Double(mapHeight), forKey: StateKeys.mapHeight)
-        defaults.set(Double(mapWidth), forKey: StateKeys.mapWidth)
         defaults.set(appTheme.rawValue, forKey: StateKeys.appTheme)
         defaults.set(timeWindow.rawValue, forKey: StateKeys.timeWindow)
         defaults.set(filterMode.rawValue, forKey: StateKeys.filterMode)
@@ -520,7 +507,10 @@ public final class SeismicMonitorViewModel {
                 channel: $0.channel,
                 stationName: $0.stationName,
                 stationID: $0.stationID,
-                filterModeRaw: $0.filterMode.rawValue
+                filterModeRaw: $0.filterMode.rawValue,
+                spectrogramFFTSizeRaw: $0.spectrogramFFTSize.rawValue,
+                spectrogramAutoScale: $0.spectrogramAutoScale,
+                spectrogramSensitivity: $0.spectrogramSensitivity
             )
         }
         if let encoded = try? JSONEncoder().encode(savedSlots) {
@@ -583,10 +573,6 @@ public final class SeismicMonitorViewModel {
         if defaults.object(forKey: StateKeys.spectrogramSensitivity) != nil {
             spectrogramSensitivity = defaults.double(forKey: StateKeys.spectrogramSensitivity)
         }
-        let savedSpecH = defaults.double(forKey: StateKeys.spectrogramHeight)
-        if savedSpecH >= 80 {
-            spectrogramHeight = CGFloat(savedSpecH)
-        }
         if defaults.object(forKey: StateKeys.showFaultLines) != nil {
             showFaultLines = defaults.bool(forKey: StateKeys.showFaultLines)
         }
@@ -610,14 +596,6 @@ public final class SeismicMonitorViewModel {
             }
         } else if defaults.object(forKey: StateKeys.useSatelliteMap) != nil {
             mapStyle = defaults.bool(forKey: StateKeys.useSatelliteMap) ? .satellite : .mutedStandard
-        }
-        let savedMapH = defaults.double(forKey: StateKeys.mapHeight)
-        if savedMapH >= 100 {
-            mapHeight = CGFloat(savedMapH)
-        }
-        let savedMapW = defaults.double(forKey: StateKeys.mapWidth)
-        if savedMapW >= 200 {
-            mapWidth = CGFloat(savedMapW)
         }
         if let rawTheme = defaults.string(forKey: StateKeys.appTheme),
            let themeOpt = AppThemeOption(rawValue: rawTheme) {
@@ -660,6 +638,16 @@ public final class SeismicMonitorViewModel {
                     slot.stationID = item.stationID
                     if let raw = item.filterModeRaw, let mode = SeismicFilterMode(rawValue: raw) {
                         slot.filterMode = mode
+                    }
+                    if let rawFFT = item.spectrogramFFTSizeRaw,
+                       let fft = SpectrogramFFTSizeOption(rawValue: rawFFT) {
+                        slot.spectrogramFFTSize = fft
+                    }
+                    if let auto = item.spectrogramAutoScale {
+                        slot.spectrogramAutoScale = auto
+                    }
+                    if let sens = item.spectrogramSensitivity {
+                        slot.spectrogramSensitivity = sens
                     }
                 }
             }
@@ -1323,6 +1311,7 @@ public final class SeismicMonitorViewModel {
     }
 
     public func refreshSlotVisibleState(_ slot: TrackedStationSlot) {
+        saveState()
         let win = timeWindow.rawValue
         let wantSpec = showSpectrogram
         let mode = slot.filterMode

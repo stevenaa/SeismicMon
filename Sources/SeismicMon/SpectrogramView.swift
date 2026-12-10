@@ -33,15 +33,20 @@ struct SpectrogramView: View {
                     .foregroundStyle(Color.white.opacity(0.85))
                     .help("Auto-scale spectrogram dB contrast (15th–99th percentile)")
 
-                HStack(spacing: 4) {
-                    Text("Sens")
-                        .font(.system(size: 9, design: .monospaced))
+                HStack(spacing: 5) {
+                    Text("Gain")
+                        .font(.system(size: 9.5, design: .monospaced))
                         .foregroundStyle(Color.white.opacity(0.75))
-                    Slider(value: $sensitivity, in: -25...25, step: 1)
-                        .controlSize(.mini)
-                        .frame(width: 74)
+                    Slider(value: $sensitivity, in: -25...25)
+                        .controlSize(.small)
+                        .frame(width: 82)
+                    Text(String(format: "%+d dB", Int(sensitivity.rounded())))
+                        .font(.system(size: 9.5, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(Color.white.opacity(0.75))
+                        .frame(width: 38, alignment: .trailing)
                 }
-                .help("Spectrogram sensitivity (\(Int(sensitivity)) dB)")
+                .help("Spectrogram gain (\(Int(sensitivity.rounded())) dB)")
 
                 Picker("FFT", selection: $fftSize) {
                     ForEach(SpectrogramFFTSizeOption.allCases) { opt in
@@ -54,7 +59,7 @@ struct SpectrogramView: View {
                 .help("Spectrogram FFT window size")
             }
             .padding(.horizontal, 10)
-            .frame(height: 22)
+            .frame(height: 26)
             .background(Color(red: 0.055, green: 0.075, blue: 0.105))
 
             GeometryReader { geo in

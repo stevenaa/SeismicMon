@@ -558,9 +558,6 @@ private struct NativeStationMKMapView: NSViewRepresentable {
             case 1: return .systemGreen
             case 2: return .systemOrange
             case 3: return .systemPurple
-            case 4: return .systemPink
-            case 5: return .systemYellow
-            case 6: return .systemMint
             default: return .systemIndigo
             }
         }
