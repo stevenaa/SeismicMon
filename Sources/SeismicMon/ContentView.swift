@@ -529,7 +529,7 @@ private struct WaveformStackView: View {
             GeometryReader { geo in
                 let count = CGFloat(max(1, vm.trackedStationCount))
                 let totalSpacing = CGFloat(max(0, vm.trackedStationCount - 1)) * 6
-                let minSlotH: CGFloat = vm.showSpectrogram ? 210 : 120
+                let minSlotH: CGFloat = vm.showSpectrogram ? 225 : 120
                 let slotHeight = max(minSlotH, (geo.size.height - totalSpacing) / count)
                 ScrollView {
                     LazyVStack(spacing: 6) {
@@ -596,7 +596,7 @@ private struct WaveformStackView: View {
                     autoScale: $vm.spectrogramAutoScale,
                     sensitivity: $vm.spectrogramSensitivity
                 )
-                .frame(height: vm.trackedStationCount == 1 ? 140 : 95)
+                .frame(height: vm.trackedStationCount == 1 ? 156 : 112)
                 .padding(.top, 4)
             }
         }
@@ -666,7 +666,7 @@ private struct WaveformStackView: View {
                         set: { slot.spectrogramSensitivity = $0; vm.refreshSlotVisibleState(slot) }
                     )
                 )
-                .frame(height: vm.trackedStationCount <= 2 ? 105 : 95)
+                .frame(height: 112)
                 .padding(.top, 4)
             }
         }

@@ -13,87 +13,85 @@ struct SpectrogramView: View {
 
     private let leftPad: CGFloat = 68
     private let rightPad: CGFloat = 16
-    private let topPad: CGFloat = 10
-    private let bottomPad: CGFloat = 22
-    private let displayMaxHz: Double = 50.0
+    private let topPad: CGFloat = 8
+    private let bottomPad: CGFloat = 12
 
     var body: some View {
-        GeometryReader { geo in
-            ZStack {
-                Color(red: 0.04, green: 0.055, blue: 0.08)
+        let maxHz = max(1.0, spectrogram.nyquistHz > 0 ? spectrogram.nyquistHz : 10.0)
 
-                let plotW = max(10, geo.size.width - leftPad - rightPad)
-                let plotH = max(10, geo.size.height - topPad - bottomPad)
-                let maxHz = max(1.0, spectrogram.nyquistHz > 0 ? spectrogram.nyquistHz : 10.0)
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Text("SPECTROGRAM (0–\(Int(maxHz.rounded())) Hz)")
+                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(Color.white.opacity(0.75))
 
-                if !spectrogram.columns.isEmpty && spectrogram.freqBins > 0 {
-                    MetalSpectrogramCanvas(spectrogram: spectrogram)
-                        .frame(width: plotW, height: plotH)
-                        .position(x: leftPad + plotW / 2, y: topPad + plotH / 2)
-                } else {
-                    Text("Collecting samples for spectrogram...")
-                        .font(.caption)
-                        .foregroundStyle(Color.white.opacity(0.6))
-                }
+                Spacer()
 
-                // Frequency Y-axis labels (0 to Nyquist Hz)
-                ForEach([1.0, 0.5, 0.0], id: \.self) { frac in
-                    let y = topPad + CGFloat(1.0 - frac) * plotH
-                    Text(String(format: "%.0f Hz", maxHz * frac))
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundStyle(Color.white.opacity(0.65))
-                        .frame(width: leftPad - 8, alignment: .trailing)
-                        .position(x: (leftPad - 8) / 2, y: y)
-                }
+                Toggle("Auto", isOn: $autoScale)
+                    .toggleStyle(.checkbox)
+                    .controlSize(.mini)
+                    .foregroundStyle(Color.white.opacity(0.85))
+                    .help("Auto-scale spectrogram dB contrast (15th–99th percentile)")
 
-                // Title, Auto Scale & FFT Window Size selector
-                VStack {
-                    HStack(spacing: 8) {
-                        Spacer()
-                        Text("SPECTROGRAM (0–\(Int(maxHz.rounded())) Hz)")
-                            .font(.system(size: 9, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(Color.white.opacity(0.75))
-
-                        Toggle("Auto", isOn: $autoScale)
-                            .toggleStyle(.checkbox)
-                            .controlSize(.mini)
-                            .foregroundStyle(Color.white.opacity(0.85))
-                            .help("Auto-scale spectrogram dB contrast (15th–99th percentile)")
-
-                        HStack(spacing: 4) {
-                            Text("Sens")
-                                .font(.system(size: 9, design: .monospaced))
-                                .foregroundStyle(Color.white.opacity(0.75))
-                            Slider(value: $sensitivity, in: -25...25, step: 1)
-                                .controlSize(.mini)
-                                .frame(width: 74)
-                        }
-                        .help("Spectrogram sensitivity (\(Int(sensitivity)) dB)")
-
-                        Picker("FFT", selection: $fftSize) {
-                            ForEach(SpectrogramFFTSizeOption.allCases) { opt in
-                                Text(opt.label).tag(opt)
-                            }
-                        }
-                        .labelsHidden()
+                HStack(spacing: 4) {
+                    Text("Sens")
+                        .font(.system(size: 9, design: .monospaced))
+                        .foregroundStyle(Color.white.opacity(0.75))
+                    Slider(value: $sensitivity, in: -25...25, step: 1)
                         .controlSize(.mini)
-                        .frame(width: 72)
-                        .help("Spectrogram FFT window size")
+                        .frame(width: 74)
+                }
+                .help("Spectrogram sensitivity (\(Int(sensitivity)) dB)")
+
+                Picker("FFT", selection: $fftSize) {
+                    ForEach(SpectrogramFFTSizeOption.allCases) { opt in
+                        Text(opt.label).tag(opt)
                     }
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 3)
-                    .background(Color.black.opacity(0.50), in: RoundedRectangle(cornerRadius: 5))
-                    .padding(.trailing, rightPad + 6)
-                    .padding(.top, topPad + 4)
-                    Spacer()
+                }
+                .labelsHidden()
+                .controlSize(.mini)
+                .frame(width: 72)
+                .help("Spectrogram FFT window size")
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 22)
+            .background(Color(red: 0.055, green: 0.075, blue: 0.105))
+
+            GeometryReader { geo in
+                ZStack {
+                    Color(red: 0.04, green: 0.055, blue: 0.08)
+
+                    let plotW = max(10, geo.size.width - leftPad - rightPad)
+                    let plotH = max(10, geo.size.height - topPad - bottomPad)
+
+                    if !spectrogram.columns.isEmpty && spectrogram.freqBins > 0 {
+                        MetalSpectrogramCanvas(spectrogram: spectrogram)
+                            .frame(width: plotW, height: plotH)
+                            .position(x: leftPad + plotW / 2, y: topPad + plotH / 2)
+                    } else {
+                        Text("Collecting samples for spectrogram...")
+                            .font(.caption)
+                            .foregroundStyle(Color.white.opacity(0.6))
+                    }
+
+                    // Frequency Y-axis labels (0 to Nyquist Hz)
+                    ForEach([1.0, 0.5, 0.0], id: \.self) { frac in
+                        let y = topPad + CGFloat(1.0 - frac) * plotH
+                        Text(String(format: "%.0f Hz", maxHz * frac))
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(Color.white.opacity(0.65))
+                            .frame(width: leftPad - 8, alignment: .trailing)
+                            .position(x: (leftPad - 8) / 2, y: y)
+                    }
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 10))
-            .overlay(
-                RoundedRectangle(cornerRadius: 10)
-                    .stroke(Color.primary.opacity(0.14), lineWidth: 1)
-            )
         }
+        .background(Color(red: 0.04, green: 0.055, blue: 0.08))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(Color.primary.opacity(0.14), lineWidth: 1)
+        )
     }
 }
 
