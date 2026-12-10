@@ -4,6 +4,7 @@ import Metal
 import Observation
 import SeismicCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 public struct SavedExtraSlot: Codable, Sendable {
     public let index: Int
@@ -1407,6 +1408,46 @@ public final class SeismicMonitorViewModel {
     public func clearLogs() {
         logs.removeAll()
         recentPackets.removeAll()
+    }
+
+    public func exportWaveformCSV() {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.commaSeparatedText]
+        panel.nameFieldStringValue = "\(activeStreamTitle.replacingOccurrences(of: ".", with: "_")).csv"
+        panel.title = "Export Waveform CSV"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+
+        let fallback = visibleSamples
+        Task {
+            let buffered = await pipeline.retainedSamples()
+            let rows = buffered.isEmpty ? fallback : buffered
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            var csv = "timestamp_utc,value_counts\n"
+            csv.reserveCapacity(rows.count * 40)
+            for sample in rows {
+                csv += "\(formatter.string(from: sample.time)),\(sample.value)\n"
+            }
+            try? csv.write(to: url, atomically: true, encoding: .utf8)
+            self.appendLog("Exported \(rows.count) samples to \(url.lastPathComponent).")
+        }
+    }
+
+    public func exportWindowSnapshotPNG() {
+        guard let window = NSApp.keyWindow ?? NSApp.mainWindow,
+              let contentView = window.contentView else { return }
+        let bounds = contentView.bounds
+        guard let rep = contentView.bitmapImageRepForCachingDisplay(in: bounds) else { return }
+        contentView.cacheDisplay(in: bounds, to: rep)
+        guard let pngData = rep.representation(using: .png, properties: [:]) else { return }
+
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.png]
+        panel.nameFieldStringValue = "SeismicMon_\(activeStreamTitle.replacingOccurrences(of: ".", with: "_")).png"
+        panel.title = "Export Window Snapshot"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        try? pngData.write(to: url, options: .atomic)
+        appendLog("Saved snapshot to \(url.lastPathComponent).")
     }
 
     private func appendLog(_ message: String) {

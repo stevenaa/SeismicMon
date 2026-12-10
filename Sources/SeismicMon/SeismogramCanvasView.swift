@@ -15,6 +15,8 @@ struct SeismogramCanvasView: View {
     let demean: Bool
     let autoScale: Bool
     let manualHalfRange: Double
+    var pArrival: Date? = nil
+    var sArrival: Date? = nil
 
     private let hoverState = SeismogramHoverState()
     private let insets = NSEdgeInsets(top: 18, left: 68, bottom: 28, right: 16)
@@ -130,6 +132,25 @@ struct SeismogramCanvasView: View {
                 let t = Date(timeIntervalSince1970: startSec + Double(frac) * timeWindow)
                 let text = Text(Self.formatUTCHMS(t)).font(labelFont).foregroundStyle(labelColor)
                 context.draw(text, at: CGPoint(x: x, y: labelY), anchor: .center)
+            }
+
+            // Estimated P / S phase arrival markers from selected earthquake
+            let endSec = startSec + timeWindow
+            let phases: [(label: String, date: Date?, color: Color)] = [
+                ("P", pArrival, .cyan),
+                ("S", sArrival, .orange)
+            ]
+            for phase in phases {
+                guard let dt = phase.date else { continue }
+                let tSec = dt.timeIntervalSince1970
+                guard tSec >= startSec && tSec <= endSec else { continue }
+                let x = insets.left + CGFloat((tSec - startSec) / timeWindow) * plotW
+                var line = Path()
+                line.move(to: CGPoint(x: x, y: insets.top))
+                line.addLine(to: CGPoint(x: x, y: insets.top + plotH))
+                context.stroke(line, with: .color(phase.color.opacity(0.85)), style: StrokeStyle(lineWidth: 1.2, dash: [4, 3]))
+                let badge = Text(phase.label).font(.system(size: 9, weight: .bold, design: .monospaced)).foregroundStyle(phase.color)
+                context.draw(badge, at: CGPoint(x: x + 6, y: insets.top + 7), anchor: .leading)
             }
         }
         .allowsHitTesting(false)

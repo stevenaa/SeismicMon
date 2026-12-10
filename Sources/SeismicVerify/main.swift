@@ -291,13 +291,90 @@ func testStationDatabaseRoundTrip() throws {
     print("PASS: testStationDatabaseRoundTrip")
 }
 
+func testButterworthFilter() {
+    let spec = SeismicFilter.recommendedSpec(channel: "BHZ", sampleRate: 20.0)
+    var filter = SeismicFilter.StreamingFilter(spec: spec, sampleRate: 20.0)
+    let now = Date()
+    // Feed a constant DC offset + 2 Hz sine wave; DC should be rejected after settling
+    var settledMaxAbs = 0.0
+    for i in 0..<400 {
+        let t = Double(i) / 20.0
+        let val = 10_000.0 + 500.0 * sin(2.0 * .pi * 2.0 * t)
+        let out = filter.process(WaveformSample(time: now.addingTimeInterval(t), value: val))
+        if i >= 200 {
+            settledMaxAbs = max(settledMaxAbs, abs(out.value))
+        }
+    }
+    assertTrue(settledMaxAbs > 200.0 && settledMaxAbs < 700.0, "2 Hz passband preserved and DC rejected (got \(settledMaxAbs))")
+    print("PASS: testButterworthFilter")
+}
+
+func testSpectrogramPipeline() async {
+    let actor = SeismicPipelineActor()
+    let now = Date()
+    let rate = 20.0
+    // 1600 samples at 20 Hz = 80s (>60s fast-flush threshold so buffer populates immediately)
+    let samples = (0..<1600).map { i -> Double in
+        let t = Double(i) / rate
+        return 1000.0 * sin(2.0 * .pi * 2.5 * t)
+    }
+    let rec = MiniSEEDRecord(
+        sequenceNumber: "000001",
+        qualityIndicator: "D",
+        streamID: StreamID(network: "IU", station: "ANMO", location: "00", channel: "BHZ"),
+        startTime: now.addingTimeInterval(-80),
+        sampleCount: samples.count,
+        sampleRate: rate,
+        encoding: .steim1,
+        byteOrder: .bigEndian,
+        recordLength: 512,
+        samples: samples,
+        timingQuality: 100
+    )
+    await actor.enqueue(rec)
+    let snap = await actor.snapshot(
+        windowSeconds: 60,
+        filterMode: .off,
+        includeSpectrogram: true,
+        spectrogramFFTSize: 128
+    )
+    assertTrue(!snap.spectrogram.columns.isEmpty, "spectrogram columns populated")
+    assertTrue(snap.spectrogram.freqBins > 0, "spectrogram freqBins > 0")
+    assertTrue(abs(snap.spectrogram.nyquistHz - 10.0) < 0.01, "Nyquist is 10 Hz for 20 Hz stream")
+    print("PASS: testSpectrogramPipeline")
+}
+
+func testTravelTimeEstimation() {
+    let now = Date()
+    let regional = SeismicTravelTime.estimate(
+        stationLat: 34.946, stationLon: -106.457,
+        quakeLat: 36.0, quakeLon: -120.0,
+        originTime: now, depthKm: 10.0
+    )
+    assertTrue(regional.distanceKm > 1000 && regional.distanceKm < 1500, "regional distance reasonable")
+    assertTrue(regional.pTravelSeconds > 0, "P travel time > 0")
+    assertTrue((regional.sTravelSeconds ?? 0) > regional.pTravelSeconds, "S arrives after P")
+
+    let antipodal = SeismicTravelTime.estimate(
+        stationLat: 35.0, stationLon: -106.0,
+        quakeLat: -35.0, quakeLon: 74.0,
+        originTime: now, depthKm: 10.0
+    )
+    assertTrue(antipodal.distanceDegrees > 103.0, "antipodal distance > 103 deg")
+    assertTrue(antipodal.sArrival == nil, "S arrival nil in core shadow")
+    print("PASS: testTravelTimeEstimation")
+}
+
 do {
     try testSteim1RoundTrip()
     try testSteim2Decoding()
     testWaveformBufferTrigger()
     testPresetSelectorFormatting()
     try testStationDatabaseRoundTrip()
-    print("ALL 5 VERIFICATION TESTS PASSED")
+    testButterworthFilter()
+    await testSpectrogramPipeline()
+    testTravelTimeEstimation()
+    print("ALL 8 VERIFICATION TESTS PASSED")
 } catch {
     fputs("FAIL: \(error)\n", stderr)
     exit(1)

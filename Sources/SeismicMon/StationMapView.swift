@@ -1031,6 +1031,32 @@ struct StationMapView: View {
                         .font(.caption2.weight(.medium))
                 }
             }
+
+            if let sid = vm.selectedStationID,
+               let st = vm.stations.first(where: { $0.id == sid }) {
+                let est = SeismicTravelTime.estimate(
+                    stationLat: st.latitude,
+                    stationLon: st.longitude,
+                    quakeLat: quake.latitude,
+                    quakeLon: quake.longitude,
+                    originTime: quake.time,
+                    depthKm: quake.depthKm
+                )
+                HStack(spacing: 8) {
+                    Text(String(format: "Δ %.0f km (%.1f°)", est.distanceKm, est.distanceDegrees))
+                        .foregroundStyle(.secondary)
+                    Text("P \(Self.utcHMS(est.pArrival))")
+                        .foregroundStyle(.cyan)
+                    if let sArr = est.sArrival {
+                        Text("S \(Self.utcHMS(sArr))")
+                            .foregroundStyle(.orange)
+                    } else {
+                        Text("S shadow")
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+                .font(.system(.caption2, design: .monospaced))
+            }
         }
         .padding(10)
         .frame(maxWidth: 320, alignment: .leading)
@@ -1039,6 +1065,17 @@ struct StationMapView: View {
             RoundedRectangle(cornerRadius: 9)
                 .stroke(magColor.opacity(0.35), lineWidth: 1)
         )
+    }
+
+    private static let utcHMSFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        f.timeZone = TimeZone(secondsFromGMT: 0)
+        return f
+    }()
+
+    private static func utcHMS(_ date: Date) -> String {
+        utcHMSFormatter.string(from: date) + "Z"
     }
 
     private func stationListPanel(_ stations: [SeismicStation]) -> some View {

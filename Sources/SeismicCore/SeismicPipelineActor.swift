@@ -79,6 +79,10 @@ public actor SeismicPipelineActor {
 
     public init() {}
 
+    public func retainedSamples() -> [WaveformSample] {
+        buffer.activeSamples()
+    }
+
     public func reset() {
         buffer.clear()
         filteredBuffer.clear()

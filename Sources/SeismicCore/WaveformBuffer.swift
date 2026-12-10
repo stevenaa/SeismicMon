@@ -68,6 +68,11 @@ public final class WaveformBuffer: @unchecked Sendable {
         max(0, samples.count - headIndex)
     }
 
+    public func activeSamples() -> [WaveformSample] {
+        guard headIndex < samples.count else { return [] }
+        return Array(samples[headIndex...])
+    }
+
     public var bufferedSpanSeconds: TimeInterval {
         let count = samples.count - headIndex
         guard count >= 2, let newest = samples.last?.time else { return 0 }

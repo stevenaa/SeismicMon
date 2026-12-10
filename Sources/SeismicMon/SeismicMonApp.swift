@@ -71,6 +71,18 @@ struct SeismicMonApp: App {
                 Button("Clear Map Cache") {
                     viewModel.clearMapCache()
                 }
+
+                Divider()
+
+                Button("Export Waveform CSV...") {
+                    viewModel.exportWaveformCSV()
+                }
+                .keyboardShortcut("e", modifiers: .command)
+
+                Button("Export Snapshot PNG...") {
+                    viewModel.exportWindowSnapshotPNG()
+                }
+                .keyboardShortcut("s", modifiers: .command)
             }
 
             CommandGroup(replacing: .help) {

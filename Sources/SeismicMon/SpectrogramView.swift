@@ -12,7 +12,7 @@ struct SpectrogramView: View {
     @Binding var sensitivity: Double
 
     private let leftPad: CGFloat = 68
-    private let rightPad: CGFloat = 16
+    private let rightPad: CGFloat = 42
     private let topPad: CGFloat = 8
     private let bottomPad: CGFloat = 12
 
@@ -88,6 +88,33 @@ struct SpectrogramView: View {
                             .frame(width: leftPad - 8, alignment: .trailing)
                             .position(x: (leftPad - 8) / 2, y: y)
                     }
+
+                    // Colorbar / relative dB legend
+                    let barX = leftPad + plotW + 10
+                    VStack(spacing: 2) {
+                        Text("Hi")
+                            .font(.system(size: 8, design: .monospaced))
+                            .foregroundStyle(Color.white.opacity(0.65))
+                        LinearGradient(
+                            stops: [
+                                .init(color: Color(red: 1.00, green: 0.97, blue: 0.15), location: 0.00),
+                                .init(color: Color(red: 0.90, green: 0.32, blue: 0.25), location: 0.28),
+                                .init(color: Color(red: 0.48, green: 0.07, blue: 0.50), location: 0.55),
+                                .init(color: Color(red: 0.10, green: 0.03, blue: 0.22), location: 0.85),
+                                .init(color: Color(red: 0.02, green: 0.02, blue: 0.04), location: 1.00)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                        .frame(width: 8, height: max(12, plotH - 20))
+                        .clipShape(RoundedRectangle(cornerRadius: 2))
+                        .overlay(RoundedRectangle(cornerRadius: 2).stroke(Color.white.opacity(0.25), lineWidth: 0.5))
+                        Text("Lo")
+                            .font(.system(size: 8, design: .monospaced))
+                            .foregroundStyle(Color.white.opacity(0.65))
+                    }
+                    .frame(width: 24, height: plotH)
+                    .position(x: barX + 10, y: topPad + plotH / 2)
                 }
             }
         }

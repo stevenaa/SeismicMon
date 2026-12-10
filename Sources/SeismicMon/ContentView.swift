@@ -577,6 +577,7 @@ private struct WaveformStackView: View {
             .padding(.horizontal, 8)
             .frame(height: 26)
 
+            let primaryArrival = arrivalEstimate(forStationID: vm.selectedStationID)
             SeismogramCanvasView(
                 samples: vm.visibleSamples,
                 stats: vm.stats,
@@ -584,7 +585,9 @@ private struct WaveformStackView: View {
                 timeWindow: vm.timeWindow.rawValue,
                 demean: vm.demean,
                 autoScale: vm.autoScale,
-                manualHalfRange: vm.manualHalfRange
+                manualHalfRange: vm.manualHalfRange,
+                pArrival: primaryArrival?.pArrival,
+                sArrival: primaryArrival?.sArrival
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
@@ -638,6 +641,7 @@ private struct WaveformStackView: View {
             .padding(.horizontal, 8)
             .frame(height: 26)
 
+            let slotArrival = arrivalEstimate(forStationID: slot.stationID)
             SeismogramCanvasView(
                 samples: slot.visibleSamples,
                 stats: slot.stats,
@@ -645,7 +649,9 @@ private struct WaveformStackView: View {
                 timeWindow: vm.timeWindow.rawValue,
                 demean: vm.demean,
                 autoScale: vm.autoScale,
-                manualHalfRange: vm.manualHalfRange
+                manualHalfRange: vm.manualHalfRange,
+                pArrival: slotArrival?.pArrival,
+                sArrival: slotArrival?.sArrival
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
@@ -670,6 +676,20 @@ private struct WaveformStackView: View {
                 .padding(.top, 4)
             }
         }
+    }
+
+    private func arrivalEstimate(forStationID id: String?) -> SeismicArrivalEstimate? {
+        guard let quake = vm.selectedEarthquake,
+              let id,
+              let st = vm.stations.first(where: { $0.id == id }) else { return nil }
+        return SeismicTravelTime.estimate(
+            stationLat: st.latitude,
+            stationLon: st.longitude,
+            quakeLat: quake.latitude,
+            quakeLon: quake.longitude,
+            originTime: quake.time,
+            depthKm: quake.depthKm
+        )
     }
 }
 
