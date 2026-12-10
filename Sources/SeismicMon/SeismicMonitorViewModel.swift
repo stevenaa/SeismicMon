@@ -670,7 +670,7 @@ public final class SeismicMonitorViewModel {
         }
         selectedStationID = st.id
         host = st.endpoint.host
-        portString = String(st.endpoint.port)
+        portString = (st.endpoint.port == 0 || st.endpoint.port == 18000) ? "443" : String(st.endpoint.port)
         network = st.network
         station = st.station
         location = st.location
@@ -682,7 +682,7 @@ public final class SeismicMonitorViewModel {
         guard let slot = extraSlots.first(where: { $0.index == slotIndex }) else { return }
         slot.stationID = st.id
         slot.host = st.endpoint.host
-        slot.portString = String(st.endpoint.port)
+        slot.portString = (st.endpoint.port == 0 || st.endpoint.port == 18000) ? "443" : String(st.endpoint.port)
         slot.network = st.network
         slot.station = st.station
         slot.location = st.location

@@ -43,7 +43,8 @@ public final class StationDatabase: @unchecked Sendable {
                 let lat = sqlite3_column_double(stmt, 5)
                 let lon = sqlite3_column_double(stmt, 6)
                 let host = columnString(stmt, 7)
-                let port = UInt16(clamping: sqlite3_column_int(stmt, 8))
+                let rawPort = UInt16(clamping: sqlite3_column_int(stmt, 8))
+                let port: UInt16 = (rawPort == 0 || rawPort == 18000) ? 443 : rawPort
 
                 let endpoint = SeedLinkEndpoint(name: host, host: host, port: port)
                 results.append(SeismicStation(
