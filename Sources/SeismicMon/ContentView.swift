@@ -82,50 +82,7 @@ private struct MainDetailView: View {
                 .help("Track 1 to 4 seismic stations simultaneously")
             }
 
-            if let alertQuake = vm.activeEarthquakeAlert {
-                HStack(spacing: 10) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.red)
-                        .font(.title3)
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(String(format: "MAJOR EARTHQUAKE ALERT · M%.1f", alertQuake.magnitude))
-                            .font(.caption.bold())
-                            .foregroundStyle(.red)
-                        Text("\(alertQuake.place) · \(formatShortUTC(alertQuake.time)) · \(String(format: "%.1f km deep", alertQuake.depthKm))")
-                            .font(.caption)
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                    }
-
-                    Spacer()
-
-                    Button("Focus on Map") {
-                        vm.focusEarthquake(alertQuake)
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .tint(.red)
-
-                    Button {
-                        vm.dismissEarthquakeAlert()
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                    .help("Dismiss alert")
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(Color.red.opacity(0.16), in: RoundedRectangle(cornerRadius: 8))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8)
-                        .stroke(Color.red.opacity(0.45), lineWidth: 1)
-                )
-            }
-
-            // Metrics strip
+            // Metrics strip (Latest, Peak-to-Peak, RMS, Earthquake Alert)
             MetricsStripView(vm: vm)
 
             if !vm.autoScale {
@@ -150,9 +107,6 @@ private struct MainDetailView: View {
                     .clipped()
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            // Compact Log Footer
-            LogFooterView(vm: vm)
         }
         .padding(14)
     }
@@ -469,14 +423,59 @@ private struct MetricsStripView: View {
             metricCard("Latest", value: formatMetric(vm.stats.latestValue), unit: "cts")
             metricCard("Peak-to-Peak", value: formatMetric(vm.stats.peakToPeak), unit: "cts")
             metricCard("RMS", value: formatMetric(vm.stats.rmsValue), unit: "cts")
-            metricCard(
-                "STA / LTA",
-                value: String(format: "%.2f", vm.stats.staLtaRatio),
-                unit: vm.stats.isTriggered ? "TRIGGER" : "ratio",
-                accent: vm.stats.isTriggered ? .orange : .cyan
-            )
+            earthquakeAlertCard
         }
         .frame(height: 58)
+    }
+
+    @ViewBuilder
+    private var earthquakeAlertCard: some View {
+        if let alertQuake = vm.activeEarthquakeAlert {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 5) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.red)
+                    Text(String(format: "ALERT · M%.1f", alertQuake.magnitude))
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.red)
+                    Spacer(minLength: 4)
+                    Button("Focus") {
+                        vm.focusEarthquake(alertQuake)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .tint(.red)
+                    Button {
+                        vm.dismissEarthquakeAlert()
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Dismiss alert")
+                }
+                Text("\(alertQuake.place) · \(formatShortUTC(alertQuake.time))")
+                    .font(.caption)
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .padding(10)
+            .background(Color.red.opacity(0.16), in: RoundedRectangle(cornerRadius: 8))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(Color.red.opacity(0.45), lineWidth: 1)
+            )
+        } else {
+            metricCard(
+                "Earthquake Alert",
+                value: "Clear",
+                unit: String(format: "≥ M%.1f", vm.alertMinMagnitude),
+                accent: .secondary
+            )
+        }
     }
 
     private func metricCard(_ title: String, value: String, unit: String, accent: Color = .primary) -> some View {
@@ -559,7 +558,7 @@ private struct WaveformStackView: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                 Spacer()
-                Text("\(vm.connectionState.label) · \(vm.packetCount) pkts · \(vm.activeFilterLabel) · STA/LTA \(String(format: "%.2f", vm.stats.staLtaRatio))")
+                Text("\(vm.connectionState.label) · \(vm.packetCount) pkts · \(vm.activeFilterLabel)")
                     .font(.system(.caption2, design: .monospaced))
                     .monospacedDigit()
                     .lineLimit(1)
@@ -620,7 +619,7 @@ private struct WaveformStackView: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                 Spacer()
-                Text("\(slot.connectionState.label) · \(slot.packetCount) pkts · \(slot.activeFilterLabel) · STA/LTA \(String(format: "%.2f", slot.stats.staLtaRatio))")
+                Text("\(slot.connectionState.label) · \(slot.packetCount) pkts · \(slot.activeFilterLabel)")
                     .font(.system(.caption2, design: .monospaced))
                     .monospacedDigit()
                     .lineLimit(1)
@@ -690,27 +689,5 @@ private struct WaveformStackView: View {
             originTime: quake.time,
             depthKm: quake.depthKm
         )
-    }
-}
-
-private struct LogFooterView: View {
-    let vm: SeismicMonitorViewModel
-
-    var body: some View {
-        if let latestLog = vm.logs.first {
-            HStack {
-                Image(systemName: "terminal")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                Text(latestLog)
-                    .font(.system(.caption, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                Spacer()
-            }
-            .padding(.horizontal, 8)
-            .frame(height: 24)
-            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 6))
-        }
     }
 }

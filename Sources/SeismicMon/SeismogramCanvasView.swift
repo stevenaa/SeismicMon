@@ -38,6 +38,40 @@ struct SeismogramCanvasView: View {
 
                 axisLabelsOverlay(in: geo.size)
 
+                VStack {
+                    HStack {
+                        Spacer()
+                        HStack(spacing: 4) {
+                            Text("STA/LTA")
+                                .foregroundStyle(Color.white.opacity(0.65))
+                            Text(String(format: "%.2f", stats.staLtaRatio))
+                                .foregroundStyle(stats.isTriggered ? Color.orange : Color.cyan)
+                                .bold()
+                            if stats.isTriggered {
+                                Text("TRIGGER")
+                                    .foregroundStyle(Color.orange)
+                                    .bold()
+                            }
+                        }
+                        .font(.system(size: 9.5, design: .monospaced))
+                        .monospacedDigit()
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(
+                            (stats.isTriggered ? Color.orange.opacity(0.20) : Color.black.opacity(0.45)),
+                            in: RoundedRectangle(cornerRadius: 4)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 4)
+                                .stroke(stats.isTriggered ? Color.orange.opacity(0.60) : Color.white.opacity(0.14), lineWidth: 0.75)
+                        )
+                    }
+                    .padding(.top, 5)
+                    .padding(.trailing, insets.right + 4)
+                    Spacer()
+                }
+                .allowsHitTesting(false)
+
                 if let hover = hoverState.location {
                     hoverOverlay(at: hover, in: geo.size)
                 }

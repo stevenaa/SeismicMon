@@ -15,6 +15,15 @@ struct SettingsView: View {
                 .pickerStyle(.segmented)
             }
 
+            Section("Earthquake Alert") {
+                Stepper(
+                    String(format: "Alert Threshold: M%.1f+", vm.alertMinMagnitude),
+                    value: $vm.alertMinMagnitude,
+                    in: 2.0...8.0,
+                    step: 0.5
+                )
+            }
+
             Section("Tracked Stations (Up to 4)") {
                 Stepper("Tracked Stations: \(vm.trackedStationCount)", value: $vm.trackedStationCount, in: 1...4)
 

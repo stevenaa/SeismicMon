@@ -374,6 +374,7 @@ public final class SeismicMonitorViewModel {
     public private(set) var earthquakesVersion: Int = 0
     public var selectedEarthquake: USGSEarthquake?
     public var activeEarthquakeAlert: USGSEarthquake?
+    public var alertMinMagnitude: Double = 5.0 { didSet { saveState(); recheckEarthquakeAlertForThreshold() } }
     public private(set) var isLoadingEarthquakes: Bool = false
     public private(set) var lastEarthquakeUpdate: Date?
     public private(set) var earthquakeFeedError: String?
@@ -404,6 +405,7 @@ public final class SeismicMonitorViewModel {
         static let showPlateBoundaries = "seismicmon.showPlateBoundaries"
         static let showEarthquakes = "seismicmon.showEarthquakes"
         static let earthquakeMinMagnitude = "seismicmon.earthquakeMinMagnitude"
+        static let alertMinMagnitude = "seismicmon.alertMinMagnitude"
         static let useSatelliteMap = "seismicmon.useSatelliteMap"
         static let mapStyle = "seismicmon.mapStyle"
         static let appTheme = "seismicmon.appTheme"
@@ -489,6 +491,7 @@ public final class SeismicMonitorViewModel {
         defaults.set(showPlateBoundaries, forKey: StateKeys.showPlateBoundaries)
         defaults.set(showEarthquakes, forKey: StateKeys.showEarthquakes)
         defaults.set(earthquakeMinMagnitude.rawValue, forKey: StateKeys.earthquakeMinMagnitude)
+        defaults.set(alertMinMagnitude, forKey: StateKeys.alertMinMagnitude)
         defaults.set(mapStyle.rawValue, forKey: StateKeys.mapStyle)
         defaults.set(appTheme.rawValue, forKey: StateKeys.appTheme)
         defaults.set(timeWindow.rawValue, forKey: StateKeys.timeWindow)
@@ -589,6 +592,12 @@ public final class SeismicMonitorViewModel {
             let savedMag = defaults.double(forKey: StateKeys.earthquakeMinMagnitude)
             if let magOpt = EarthquakeMinMagnitudeOption(rawValue: savedMag) {
                 earthquakeMinMagnitude = magOpt
+            }
+        }
+        if defaults.object(forKey: StateKeys.alertMinMagnitude) != nil {
+            let savedAlert = defaults.double(forKey: StateKeys.alertMinMagnitude)
+            if savedAlert >= 2.0 && savedAlert <= 8.0 {
+                alertMinMagnitude = savedAlert
             }
         }
         if let rawStyle = defaults.string(forKey: StateKeys.mapStyle) {
@@ -888,8 +897,21 @@ public final class SeismicMonitorViewModel {
         activeEarthquakeAlert = nil
     }
 
+    private func recheckEarthquakeAlertForThreshold() {
+        guard !isRestoringState else { return }
+        if let active = activeEarthquakeAlert, active.magnitude < alertMinMagnitude {
+            activeEarthquakeAlert = nil
+        }
+        if activeEarthquakeAlert == nil {
+            if let newest = recentEarthquakes.first(where: { $0.magnitude >= alertMinMagnitude && !alertedEarthquakeIDs.contains($0.id) }) {
+                alertedEarthquakeIDs.insert(newest.id)
+                activeEarthquakeAlert = newest
+            }
+        }
+    }
+
     private func checkForMajorEarthquakeAlert(in quakes: [USGSEarthquake]) {
-        let newMajor = quakes.filter { $0.magnitude > 5.0 && !alertedEarthquakeIDs.contains($0.id) }
+        let newMajor = quakes.filter { $0.magnitude >= alertMinMagnitude && !alertedEarthquakeIDs.contains($0.id) }
         guard !newMajor.isEmpty else { return }
         for q in newMajor {
             alertedEarthquakeIDs.insert(q.id)
