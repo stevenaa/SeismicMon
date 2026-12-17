@@ -50,6 +50,7 @@ public final class TrackedStationSlot: Identifiable {
     public var visibleSamples: [WaveformSample] = []
     public var spectrogram: SpectrogramData = .empty
     public var stats: WaveformStats = .empty
+    public var isTriggered: Bool = false
     public var triggerEvents: [SeismicTriggerEvent] = []
 
     let pipeline = SeismicPipelineActor()
@@ -343,6 +344,7 @@ public final class SeismicMonitorViewModel {
     public private(set) var visibleSamples: [WaveformSample] = []
     public private(set) var spectrogram: SpectrogramData = .empty
     public private(set) var stats: WaveformStats = .empty
+    public private(set) var isPrimaryTriggered: Bool = false
     public private(set) var triggerEvents: [SeismicTriggerEvent] = []
     public private(set) var logs: [String] = []
     public private(set) var recentPackets: [PacketLogEntry] = []
@@ -995,12 +997,15 @@ public final class SeismicMonitorViewModel {
         } else {
             connectionState = .disconnected
         }
+        if isPrimaryTriggered { isPrimaryTriggered = false }
+        for slot in extraSlots where slot.isTriggered { slot.isTriggered = false }
     }
 
     public func clearBuffer() {
         visibleSamples = []
         spectrogram = .empty
         stats = .empty
+        if isPrimaryTriggered { isPrimaryTriggered = false }
         triggerEvents = []
         bufferedSamples = 0
         bufferedSeconds = 0
@@ -1008,6 +1013,7 @@ public final class SeismicMonitorViewModel {
             slot.visibleSamples = []
             slot.spectrogram = .empty
             slot.stats = .empty
+            if slot.isTriggered { slot.isTriggered = false }
             slot.triggerEvents = []
         }
         Task {
@@ -1410,6 +1416,9 @@ public final class SeismicMonitorViewModel {
         slot.visibleSamples = snap.samples
         slot.spectrogram = snap.spectrogram
         slot.stats = snap.stats
+        if slot.isTriggered != snap.stats.isTriggered {
+            slot.isTriggered = snap.stats.isTriggered
+        }
         slot.triggerEvents = snap.triggerEvents
     }
 
@@ -1426,6 +1435,9 @@ public final class SeismicMonitorViewModel {
         visibleSamples = snap.samples
         spectrogram = snap.spectrogram
         stats = snap.stats
+        if isPrimaryTriggered != snap.stats.isTriggered {
+            isPrimaryTriggered = snap.stats.isTriggered
+        }
         triggerEvents = snap.triggerEvents
     }
 

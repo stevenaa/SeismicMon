@@ -17,13 +17,41 @@ final class MapMarkerView: NSView {
         let station: SeismicStation
         let color: NSColor
         let isPrimary: Bool
+        let isTriggered: Bool
     }
 
     weak var mapView: MKMapView?
     var stations: [SeismicStation] = [] { didSet { needsDisplay = true } }
     /// Sorted ascending by magnitude so the largest quakes draw on top.
     var quakes: [USGSEarthquake] = [] { didSet { needsDisplay = true } }
-    var highlights: [Highlight] = [] { didSet { needsDisplay = true } }
+    var highlights: [Highlight] = [] {
+        didSet {
+            updatePulseTimer()
+            needsDisplay = true
+        }
+    }
+
+    private var pulseTimer: Timer?
+    private var pulsePhase: CGFloat = 0
+
+    private func updatePulseTimer() {
+        let anyTriggered = highlights.contains(where: \.isTriggered)
+        if anyTriggered && pulseTimer == nil {
+            let timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.pulsePhase = (self.pulsePhase + 0.035).truncatingRemainder(dividingBy: 1.0)
+                    self.needsDisplay = true
+                }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            pulseTimer = timer
+        } else if !anyTriggered, let timer = pulseTimer {
+            timer.invalidate()
+            pulseTimer = nil
+            pulsePhase = 0
+        }
+    }
 
     override var isFlipped: Bool { true }
     override var isOpaque: Bool { false }
@@ -121,7 +149,28 @@ final class MapMarkerView: NSView {
             ctx.strokePath()
         }
 
-        // 3. Selected / tracked stations: seismometer triangle with trace + code label beneath
+        // 3. Selected / tracked stations: range rings + alert pulse rings when triggered, then seismometer icon + label
+        for h in highlights where h.isTriggered {
+            drawRangeRings(for: h, in: mapView, ctx: ctx)
+            let p = screenPoint(lat: h.station.latitude, lon: h.station.longitude, in: mapView)
+            if visible.contains(p) {
+                // Steady inner alert ring
+                let innerR: CGFloat = 15
+                ctx.saveGState()
+                ctx.setStrokeColor(h.color.withAlphaComponent(0.85).cgColor)
+                ctx.setLineWidth(1.5)
+                ctx.strokeEllipse(in: CGRect(x: p.x - innerR, y: p.y - innerR, width: innerR * 2, height: innerR * 2))
+
+                // Expanding pulse ring
+                let pulseR = 14.0 + pulsePhase * 24.0
+                let pulseAlpha = max(0.0, 0.85 * (1.0 - pulsePhase))
+                ctx.setStrokeColor(h.color.withAlphaComponent(pulseAlpha).cgColor)
+                ctx.setLineWidth(1.8)
+                ctx.strokeEllipse(in: CGRect(x: p.x - pulseR, y: p.y - pulseR, width: pulseR * 2, height: pulseR * 2))
+                ctx.restoreGState()
+            }
+        }
+
         let labelW: CGFloat = 68
         let labelH: CGFloat = 14
         let paragraph = NSMutableParagraphStyle()
@@ -169,6 +218,80 @@ final class MapMarkerView: NSView {
             let textH = ceil(str.size().height)
             str.draw(in: CGRect(x: labelRect.minX, y: labelRect.minY + ((labelH - textH) / 2).rounded(), width: labelW, height: textH))
         }
+    }
+
+    private func drawRangeRings(for h: Highlight, in mapView: MKMapView, ctx: CGContext) {
+        let distancesKm: [Double] = [100, 500, 1000]
+        let earthRadiusKm = 6371.0
+        let lat1 = h.station.latitude * .pi / 180.0
+        let lon1 = h.station.longitude * .pi / 180.0
+        let centerPt = mapView.convert(CLLocationCoordinate2D(latitude: h.station.latitude, longitude: h.station.longitude), toPointTo: self)
+        let labelAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedSystemFont(ofSize: 8.5, weight: .semibold),
+            .foregroundColor: h.color.withAlphaComponent(0.90)
+        ]
+
+        ctx.saveGState()
+        ctx.setLineDash(phase: 0, lengths: [4, 4])
+        ctx.setLineWidth(1.0)
+        ctx.setStrokeColor(h.color.withAlphaComponent(0.55).cgColor)
+
+        for distKm in distancesKm {
+            let angular = distKm / earthRadiusKm
+            let sinLat1 = sin(lat1)
+            let cosLat1 = cos(lat1)
+            let sinAng = sin(angular)
+            let cosAng = cos(angular)
+
+            // Check north point radius to skip rings too tiny at current zoom
+            let northLat = asin(sinLat1 * cosAng + cosLat1 * sinAng) * 180.0 / .pi
+            let northPt = mapView.convert(CLLocationCoordinate2D(latitude: northLat, longitude: h.station.longitude), toPointTo: self)
+            let approxRadius = hypot(northPt.x - centerPt.x, northPt.y - centerPt.y)
+            guard approxRadius >= 14 else { continue }
+
+            let steps = 48
+            var ringPoints: [CGPoint] = []
+            ringPoints.reserveCapacity(steps + 1)
+            var prevLon = h.station.longitude
+            var hasAntimeridianJump = false
+
+            for i in 0...steps {
+                let bearing = (Double(i) / Double(steps)) * 2.0 * .pi
+                let lat2 = asin(sinLat1 * cosAng + cosLat1 * sinAng * cos(bearing))
+                let lon2 = lon1 + atan2(sin(bearing) * sinAng * cosLat1, cosAng - sinLat1 * sin(lat2))
+                let degLat = lat2 * 180.0 / .pi
+                var degLon = lon2 * 180.0 / .pi
+                if degLon > 180 { degLon -= 360 }
+                if degLon < -180 { degLon += 360 }
+                if i > 0 && abs(degLon - prevLon) > 180 {
+                    hasAntimeridianJump = true
+                }
+                prevLon = degLon
+                ringPoints.append(mapView.convert(CLLocationCoordinate2D(latitude: degLat, longitude: degLon), toPointTo: self))
+            }
+
+            if !hasAntimeridianJump, let first = ringPoints.first {
+                ctx.beginPath()
+                ctx.move(to: first)
+                for pt in ringPoints.dropFirst() {
+                    ctx.addLine(to: pt)
+                }
+                ctx.strokePath()
+
+                let tag = NSAttributedString(string: "\(Int(distKm)) km", attributes: labelAttrs)
+                let tagSize = tag.size()
+                let tagRect = CGRect(
+                    x: (northPt.x - tagSize.width * 0.5).rounded(),
+                    y: (northPt.y - tagSize.height - 1).rounded(),
+                    width: ceil(tagSize.width),
+                    height: ceil(tagSize.height)
+                )
+                if bounds.intersects(tagRect) {
+                    tag.draw(in: tagRect)
+                }
+            }
+        }
+        ctx.restoreGState()
     }
 }
 
@@ -312,6 +435,7 @@ private struct NativeStationMKMapView: NSViewRepresentable {
     let showStations: Bool
     let selectedID: String?
     let extraSelectedSlots: [String: Int]
+    let triggeredStationIDs: Set<String>
     let earthquakes: [USGSEarthquake]
     let earthquakesVersion: Int
     let showEarthquakes: Bool
@@ -452,6 +576,7 @@ private struct NativeStationMKMapView: NSViewRepresentable {
         let highlightsChanged = stationsChanged
             || coord.selectedID != selectedID
             || coord.extraSelectedSlots != extraSelectedSlots
+            || coord.triggeredStationIDs != triggeredStationIDs
         if stationsChanged {
             coord.lastStationsVersion = stationsVersion
             coord.lastShowStations = showStations
@@ -460,13 +585,15 @@ private struct NativeStationMKMapView: NSViewRepresentable {
         if highlightsChanged {
             coord.selectedID = selectedID
             coord.extraSelectedSlots = extraSelectedSlots
+            coord.triggeredStationIDs = triggeredStationIDs
             var highlights: [MapMarkerView.Highlight] = []
             var primary: MapMarkerView.Highlight?
             for st in stations {
+                let isTrig = triggeredStationIDs.contains(st.id)
                 if st.id == selectedID {
-                    primary = MapMarkerView.Highlight(station: st, color: .systemTeal, isPrimary: true)
+                    primary = MapMarkerView.Highlight(station: st, color: .systemTeal, isPrimary: true, isTriggered: isTrig)
                 } else if let idx = extraSelectedSlots[st.id] {
-                    highlights.append(MapMarkerView.Highlight(station: st, color: coord.slotNSColor(for: idx), isPrimary: false))
+                    highlights.append(MapMarkerView.Highlight(station: st, color: coord.slotNSColor(for: idx), isPrimary: false, isTriggered: isTrig))
                 }
             }
             if let primary { highlights.append(primary) } // primary draws on top
@@ -537,6 +664,7 @@ private struct NativeStationMKMapView: NSViewRepresentable {
         var showEarthquakes: Bool = true
         var selectedID: String?
         var extraSelectedSlots: [String: Int] = [:]
+        var triggeredStationIDs: Set<String> = []
         var lastStationsVersion: Int = -1
         var lastShowStations: Bool?
         var lastEarthquakesVersion: Int = -1
@@ -677,6 +805,10 @@ struct StationMapView: View {
                     extraSelectedSlots: Dictionary(
                         vm.activeExtraSlots.compactMap { slot in slot.stationID.map { ($0, slot.index) } },
                         uniquingKeysWith: { first, _ in first }
+                    ),
+                    triggeredStationIDs: Set(
+                        (vm.isPrimaryTriggered ? [vm.selectedStationID].compactMap { $0 } : [])
+                        + vm.activeExtraSlots.filter(\.isTriggered).compactMap(\.stationID)
                     ),
                     earthquakes: vm.filteredEarthquakes,
                     earthquakesVersion: vm.earthquakesVersion,
