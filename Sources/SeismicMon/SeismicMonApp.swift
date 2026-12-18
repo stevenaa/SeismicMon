@@ -85,6 +85,19 @@ struct SeismicMonApp: App {
                 .keyboardShortcut("s", modifiers: .command)
             }
 
+            CommandMenu("View") {
+                Button("Stations 1–4 Window") {
+                    openWindow(id: "stations-1-4")
+                }
+                .keyboardShortcut("1", modifiers: [.command, .shift])
+
+                Button("Stations 5–8 Window") {
+                    openWindow(id: "stations-5-8")
+                }
+                .keyboardShortcut("2", modifiers: [.command, .shift])
+                .disabled(viewModel.trackedStationCount <= 4)
+            }
+
             CommandGroup(replacing: .help) {
                 Button("Station Identification Guide...") {
                     openWindow(id: "station-help")
@@ -113,6 +126,20 @@ struct SeismicMonApp: App {
                 .autosaveWindowFrame("SeismicMonStationHelp")
         }
         .defaultSize(width: 740, height: 580)
+
+        Window("Stations 1–4", id: "stations-1-4") {
+            StationWindowView(vm: viewModel, stationRange: 0..<4)
+                .frame(minWidth: 640, minHeight: 460)
+                .autosaveWindowFrame("SeismicMonStations1to4")
+        }
+        .defaultSize(width: 920, height: 680)
+
+        Window("Stations 5–8", id: "stations-5-8") {
+            StationWindowView(vm: viewModel, stationRange: 4..<8)
+                .frame(minWidth: 640, minHeight: 460)
+                .autosaveWindowFrame("SeismicMonStations5to8")
+        }
+        .defaultSize(width: 920, height: 680)
 
         Settings {
             SettingsView(vm: viewModel)

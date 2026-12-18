@@ -6,6 +6,12 @@ import SeismicCore
 import SwiftUI
 import UniformTypeIdentifiers
 
+public enum MainDetailTab: String, Hashable, Sendable {
+    case map
+    case stations1to4
+    case stations5to8
+}
+
 public struct SavedExtraSlot: Codable, Sendable {
     public let index: Int
     public var host: String
@@ -265,6 +271,7 @@ public final class SeismicMonitorViewModel {
     public var showStationList: Bool = false { didSet { saveState() } }
     public var isLoadingStations: Bool = false
     public var showSidebar: Bool = true { didSet { saveState() } }
+    public var selectedMainTab: MainDetailTab = .stations1to4
     public var showStationMap: Bool = true { didSet { saveState() } }
     public var showStationsOnMap: Bool = true { didSet { saveState() } }
     public var showSpectrogram: Bool = true { didSet { saveState(); refreshVisibleState() } }
@@ -288,7 +295,7 @@ public final class SeismicMonitorViewModel {
     // Multi-station tracking (1 to 4 stations)
     public var trackedStationCount: Int = 1 {
         didSet {
-            let clamped = min(4, max(1, trackedStationCount))
+            let clamped = min(8, max(1, trackedStationCount))
             if clamped != trackedStationCount {
                 trackedStationCount = clamped
                 return
@@ -312,7 +319,11 @@ public final class SeismicMonitorViewModel {
     public let extraSlots: [TrackedStationSlot] = [
         TrackedStationSlot(index: 1, network: "IU", station: "COLA", location: "00", channel: "BHZ", stationName: "College Outpost, Alaska"),
         TrackedStationSlot(index: 2, network: "IU", station: "HRV", location: "00", channel: "BHZ", stationName: "Oak Ridge, Massachusetts"),
-        TrackedStationSlot(index: 3, network: "IU", station: "KONO", location: "00", channel: "BHZ", stationName: "Kongsberg, Norway")
+        TrackedStationSlot(index: 3, network: "IU", station: "KONO", location: "00", channel: "BHZ", stationName: "Kongsberg, Norway"),
+        TrackedStationSlot(index: 4, network: "IU", station: "TATO", location: "00", channel: "BHZ", stationName: "Taipei, Taiwan"),
+        TrackedStationSlot(index: 5, network: "US", station: "MVCO", location: "00", channel: "BHZ", stationName: "Mesa Verde, Colorado"),
+        TrackedStationSlot(index: 6, host: SeedLinkEndpoint.geofon.host, network: "GE", station: "RGN", location: "", channel: "HHZ", stationName: "Ruegen, Germany"),
+        TrackedStationSlot(index: 7, network: "IU", station: "MAJO", location: "00", channel: "BHZ", stationName: "Matsushiro, Japan")
     ]
 
     public var activeExtraSlots: [TrackedStationSlot] {
@@ -325,6 +336,9 @@ public final class SeismicMonitorViewModel {
         case 1: return .green
         case 2: return .orange
         case 3: return .purple
+        case 4: return .pink
+        case 5: return .yellow
+        case 6: return .mint
         default: return .indigo
         }
     }
@@ -634,7 +648,7 @@ public final class SeismicMonitorViewModel {
             manualHalfRange = savedRange
         }
         if defaults.object(forKey: StateKeys.trackedStationCount) != nil {
-            trackedStationCount = min(4, max(1, defaults.integer(forKey: StateKeys.trackedStationCount)))
+            trackedStationCount = min(8, max(1, defaults.integer(forKey: StateKeys.trackedStationCount)))
         } else if defaults.bool(forKey: StateKeys.secondStationEnabled) {
             trackedStationCount = 2
         }

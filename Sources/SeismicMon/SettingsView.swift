@@ -24,8 +24,8 @@ struct SettingsView: View {
                 )
             }
 
-            Section("Tracked Stations (Up to 4)") {
-                Stepper("Tracked Stations: \(vm.trackedStationCount)", value: $vm.trackedStationCount, in: 1...4)
+            Section("Tracked Stations (Up to 8)") {
+                Stepper("Tracked Stations: \(vm.trackedStationCount)", value: $vm.trackedStationCount, in: 1...8)
 
                 stationBlock(
                     title: "Station #1 · \(vm.activeStreamTitle)",

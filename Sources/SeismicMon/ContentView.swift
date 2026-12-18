@@ -22,6 +22,7 @@ struct ContentView: View {
 
 private struct MainDetailView: View {
     @Bindable var vm: SeismicMonitorViewModel
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         VStack(spacing: 12) {
@@ -67,19 +68,16 @@ private struct MainDetailView: View {
                 Toggle("Sidebar", isOn: $vm.showSidebar)
                     .toggleStyle(.checkbox)
 
-                Toggle("Map", isOn: $vm.showStationMap)
-                    .toggleStyle(.checkbox)
-
                 Toggle("Spectrogram", isOn: $vm.showSpectrogram)
                     .toggleStyle(.checkbox)
 
                 Picker("Stations", selection: $vm.trackedStationCount) {
-                    ForEach(1...4, id: \.self) { count in
+                    ForEach(1...8, id: \.self) { count in
                         Text("\(count) \(count == 1 ? "Station" : "Stations")").tag(count)
                     }
                 }
                 .fixedSize()
-                .help("Track 1 to 4 seismic stations simultaneously")
+                .help("Track 1 to 8 seismic stations simultaneously")
             }
 
             // Metrics strip (Latest, Peak-to-Peak, RMS, Earthquake Alert)
@@ -94,21 +92,85 @@ private struct MainDetailView: View {
                 }
             }
 
-            // Station Map (left) + Native Splitter + Waveform Windows (right)
-            HSplitView {
-                if vm.showStationMap {
+            // Tab bar: Map | Stations 1–4 | (Stations 5–8)
+            HStack {
+                Picker("View", selection: $vm.selectedMainTab) {
+                    Label("Map", systemImage: "map").tag(MainDetailTab.map)
+                    Label(
+                        vm.trackedStationCount > 4 ? "Stations 1–4" : "Waveforms",
+                        systemImage: "waveform.path.ecg"
+                    ).tag(MainDetailTab.stations1to4)
+                    if vm.trackedStationCount > 4 {
+                        Label("Stations 5–8", systemImage: "waveform.path.ecg")
+                            .tag(MainDetailTab.stations5to8)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(maxWidth: vm.trackedStationCount > 4 ? 380 : 240)
+                Spacer()
+                if vm.selectedMainTab == .map {
+                    if vm.trackedStationCount > 4 {
+                        Menu {
+                            Button("Stations 1–4") {
+                                openWindow(id: "stations-1-4")
+                            }
+                            Button("Stations 5–8") {
+                                openWindow(id: "stations-5-8")
+                            }
+                        } label: {
+                            Label("Open Stations Window", systemImage: "macwindow.badge.plus")
+                        }
+                        .menuStyle(.borderedButton)
+                        .controlSize(.small)
+                    } else {
+                        Button {
+                            openWindow(id: "stations-1-4")
+                        } label: {
+                            Label("Open Waveforms Window", systemImage: "macwindow.badge.plus")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                } else {
+                    let targetWindowID = vm.selectedMainTab == .stations5to8 ? "stations-5-8" : "stations-1-4"
+                    Button {
+                        openWindow(id: targetWindowID)
+                    } label: {
+                        Label("Open in Window", systemImage: "macwindow.badge.plus")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("Open this station tab in a separate window")
+                }
+            }
+
+            Group {
+                switch vm.selectedMainTab {
+                case .map:
                     StationMapView(vm: vm)
-                        .frame(minWidth: 260, idealWidth: 380, maxWidth: 680, maxHeight: .infinity)
+                        .clipped()
+                case .stations1to4:
+                    WaveformStackView(vm: vm, stationRange: 0..<4)
+                        .clipped()
+                case .stations5to8:
+                    WaveformStackView(vm: vm, stationRange: 4..<8)
                         .clipped()
                 }
-
-                WaveformStackView(vm: vm)
-                    .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
-                    .clipped()
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .padding(14)
+        .onChange(of: vm.trackedStationCount) { _, newCount in
+            if newCount <= 4 && vm.selectedMainTab == .stations5to8 {
+                vm.selectedMainTab = .stations1to4
+            }
+        }
+        .onChange(of: vm.selectedEarthquake?.id) { _, newID in
+            if newID != nil {
+                vm.selectedMainTab = .map
+            }
+        }
     }
 }
 
@@ -511,30 +573,70 @@ private struct MetricsStripView: View {
     }
 }
 
-private struct WaveformStackView: View {
+struct StationWindowView: View {
     @Bindable var vm: SeismicMonitorViewModel
+    let stationRange: Range<Int>
 
     var body: some View {
-        if vm.trackedStationCount <= 2 {
-            VStack(spacing: 0) {
-                primaryWaveformPane
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                ForEach(vm.activeExtraSlots) { slot in
+        Group {
+            if stationRange.lowerBound >= vm.trackedStationCount {
+                ContentUnavailableView(
+                    "No Stations in This Range",
+                    systemImage: "waveform.path.ecg",
+                    description: Text("Increase Tracked Stations in the sidebar above \(stationRange.lowerBound) to display these stations.")
+                )
+            } else {
+                WaveformStackView(vm: vm, stationRange: stationRange)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(12)
+        .preferredColorScheme(vm.appTheme.colorScheme)
+    }
+}
+
+private struct WaveformStackView: View {
+    @Bindable var vm: SeismicMonitorViewModel
+    let stationRange: Range<Int>
+
+    private var visibleExtraSlots: [TrackedStationSlot] {
+        vm.activeExtraSlots.filter { stationRange.contains($0.index) }
+    }
+
+    private var showPrimary: Bool {
+        stationRange.contains(0)
+    }
+
+    private var pageStationCount: Int {
+        (showPrimary ? 1 : 0) + visibleExtraSlots.count
+    }
+
+    var body: some View {
+        let extras = visibleExtraSlots
+        let count = pageStationCount
+        if count <= 2 {
+            VStack(spacing: 6) {
+                if showPrimary {
+                    primaryWaveformPane
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                ForEach(extras) { slot in
                     extraWaveformPane(slot)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
         } else {
             GeometryReader { geo in
-                let count = CGFloat(max(1, vm.trackedStationCount))
-                let totalSpacing = CGFloat(max(0, vm.trackedStationCount - 1)) * 6
-                let minSlotH: CGFloat = vm.showSpectrogram ? 225 : 120
-                let slotHeight = max(minSlotH, (geo.size.height - totalSpacing) / count)
+                let totalSpacing = CGFloat(max(0, count - 1)) * 6
+                let minSlotH: CGFloat = vm.showSpectrogram ? 210 : 120
+                let slotHeight = max(minSlotH, (geo.size.height - totalSpacing) / CGFloat(max(1, count)))
                 ScrollView {
                     LazyVStack(spacing: 6) {
-                        primaryWaveformPane
-                            .frame(height: slotHeight)
-                        ForEach(vm.activeExtraSlots) { slot in
+                        if showPrimary {
+                            primaryWaveformPane
+                                .frame(height: slotHeight)
+                        }
+                        ForEach(extras) { slot in
                             extraWaveformPane(slot)
                                 .frame(height: slotHeight)
                         }
