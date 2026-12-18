@@ -1486,16 +1486,42 @@ public final class SeismicMonitorViewModel {
     }
 
     public func exportWaveformCSV() {
+        let extras = activeExtraSlots
+        var options: [(title: String, streamTitle: String, pipeline: SeismicPipelineActor, fallback: [WaveformSample])] = [
+            (
+                title: trackedStationCount > 1 ? "#1: \(activeStreamTitle)" : activeStreamTitle,
+                streamTitle: activeStreamTitle,
+                pipeline: pipeline,
+                fallback: visibleSamples
+            )
+        ]
+        for slot in extras {
+            options.append((
+                title: "#\(slot.index + 1): \(slot.activeStreamTitle)",
+                streamTitle: slot.activeStreamTitle,
+                pipeline: slot.pipeline,
+                fallback: slot.visibleSamples
+            ))
+        }
+
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.commaSeparatedText]
-        panel.nameFieldStringValue = "\(activeStreamTitle.replacingOccurrences(of: ".", with: "_")).csv"
+        panel.nameFieldStringValue = "\(options[0].streamTitle.replacingOccurrences(of: ".", with: "_")).csv"
         panel.title = "Export Waveform CSV"
+
+        let accessory = CSVExportStationAccessory(
+            panel: panel,
+            options: options.map { ($0.title, $0.streamTitle) }
+        )
+        panel.accessoryView = accessory.containerView
+
         guard panel.runModal() == .OK, let url = panel.url else { return }
 
-        let fallback = visibleSamples
+        let selectedIdx = max(0, min(options.count - 1, accessory.popup.indexOfSelectedItem))
+        let chosen = options[selectedIdx]
         Task {
-            let buffered = await pipeline.retainedSamples()
-            let rows = buffered.isEmpty ? fallback : buffered
+            let buffered = await chosen.pipeline.retainedSamples()
+            let rows = buffered.isEmpty ? chosen.fallback : buffered
             let formatter = ISO8601DateFormatter()
             formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
             var csv = "timestamp_utc,value_counts\n"
@@ -1504,7 +1530,7 @@ public final class SeismicMonitorViewModel {
                 csv += "\(formatter.string(from: sample.time)),\(sample.value)\n"
             }
             try? csv.write(to: url, atomically: true, encoding: .utf8)
-            self.appendLog("Exported \(rows.count) samples to \(url.lastPathComponent).")
+            self.appendLog("Exported \(rows.count) samples (\(chosen.streamTitle)) to \(url.lastPathComponent).")
         }
     }
 
@@ -1533,5 +1559,46 @@ public final class SeismicMonitorViewModel {
         if logs.count > 200 {
             logs.removeLast()
         }
+    }
+}
+
+@MainActor
+private final class CSVExportStationAccessory: NSObject {
+    weak var panel: NSSavePanel?
+    let popup = NSPopUpButton(frame: .zero, pullsDown: false)
+    let containerView: NSView
+    private let streamTitles: [String]
+
+    init(panel: NSSavePanel, options: [(title: String, streamTitle: String)]) {
+        self.panel = panel
+        self.streamTitles = options.map(\.streamTitle)
+
+        let label = NSTextField(labelWithString: "Station:")
+        label.font = .systemFont(ofSize: NSFont.systemFontSize)
+        label.alignment = .right
+
+        for option in options {
+            popup.addItem(withTitle: option.title)
+        }
+        popup.selectItem(at: 0)
+        popup.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        let stack = NSStackView(views: [label, popup])
+        stack.orientation = .horizontal
+        stack.alignment = .centerY
+        stack.spacing = 8
+        stack.edgeInsets = NSEdgeInsets(top: 10, left: 16, bottom: 10, right: 16)
+        stack.frame = NSRect(origin: .zero, size: NSSize(width: 360, height: 44))
+        self.containerView = stack
+
+        super.init()
+        popup.target = self
+        popup.action = #selector(selectionChanged(_:))
+    }
+
+    @objc private func selectionChanged(_ sender: NSPopUpButton) {
+        let idx = sender.indexOfSelectedItem
+        guard idx >= 0, idx < streamTitles.count else { return }
+        panel?.nameFieldStringValue = "\(streamTitles[idx].replacingOccurrences(of: ".", with: "_")).csv"
     }
 }

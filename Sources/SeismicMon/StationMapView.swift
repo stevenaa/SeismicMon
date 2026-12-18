@@ -16,6 +16,7 @@ final class MapMarkerView: NSView {
     struct Highlight {
         let station: SeismicStation
         let color: NSColor
+        let stationNumber: Int
         let isPrimary: Bool
         let isTriggered: Bool
     }
@@ -205,6 +206,23 @@ final class MapMarkerView: NSView {
             ctx.addLine(to: CGPoint(x: p.x + 2.4, y: p.y + 2))
             ctx.addLine(to: CGPoint(x: p.x + 4.5, y: p.y + 2))
             ctx.strokePath()
+
+            // Station number badge beside the icon
+            let badgeSize: CGFloat = 14
+            let badgeRect = CGRect(x: p.x + 6, y: p.y - 13, width: badgeSize, height: badgeSize)
+            ctx.setFillColor(NSColor.black.withAlphaComponent(0.86).cgColor)
+            ctx.fillEllipse(in: badgeRect)
+            ctx.setStrokeColor(h.color.cgColor)
+            ctx.setLineWidth(1.2)
+            ctx.strokeEllipse(in: badgeRect)
+            let numAttrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.monospacedSystemFont(ofSize: 9, weight: .bold),
+                .foregroundColor: NSColor.white,
+                .paragraphStyle: paragraph
+            ]
+            let numStr = NSAttributedString(string: "\(h.stationNumber)", attributes: numAttrs)
+            let numH = ceil(numStr.size().height)
+            numStr.draw(in: CGRect(x: badgeRect.minX, y: badgeRect.minY + ((badgeSize - numH) / 2).rounded(), width: badgeSize, height: numH))
 
             let labelRect = CGRect(x: p.x - labelW / 2, y: p.y + 9, width: labelW, height: labelH)
             NSColor.black.withAlphaComponent(0.76).setFill()
@@ -591,9 +609,9 @@ private struct NativeStationMKMapView: NSViewRepresentable {
             for st in stations {
                 let isTrig = triggeredStationIDs.contains(st.id)
                 if st.id == selectedID {
-                    primary = MapMarkerView.Highlight(station: st, color: .systemTeal, isPrimary: true, isTriggered: isTrig)
+                    primary = MapMarkerView.Highlight(station: st, color: .systemTeal, stationNumber: 1, isPrimary: true, isTriggered: isTrig)
                 } else if let idx = extraSelectedSlots[st.id] {
-                    highlights.append(MapMarkerView.Highlight(station: st, color: coord.slotNSColor(for: idx), isPrimary: false, isTriggered: isTrig))
+                    highlights.append(MapMarkerView.Highlight(station: st, color: coord.slotNSColor(for: idx), stationNumber: idx + 1, isPrimary: false, isTriggered: isTrig))
                 }
             }
             if let primary { highlights.append(primary) } // primary draws on top
