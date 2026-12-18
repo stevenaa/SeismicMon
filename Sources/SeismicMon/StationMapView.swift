@@ -641,8 +641,34 @@ private struct NativeStationMKMapView: NSViewRepresentable {
                 span: MKCoordinateSpan(latitudeDelta: 120, longitudeDelta: 180)
             )
         case .centerSelected:
-            if let id = selectedID,
-               let st = stations.first(where: { $0.id == id }) {
+            var trackedIDs = Set(extraSelectedSlots.keys)
+            if let id = selectedID {
+                trackedIDs.insert(id)
+            }
+            let tracked = stations.filter { trackedIDs.contains($0.id) }
+            if tracked.count > 1 {
+                var unionRect = MKMapRect.null
+                for st in tracked {
+                    let pt = MKMapPoint(CLLocationCoordinate2D(latitude: st.latitude, longitude: st.longitude))
+                    let ptRect = MKMapRect(x: pt.x, y: pt.y, width: 1, height: 1)
+                    unionRect = unionRect.isNull ? ptRect : unionRect.union(ptRect)
+                }
+                let minSpanPoints = MKMapPointsPerMeterAtLatitude(tracked[0].latitude) * 20_000
+                if unionRect.size.width < minSpanPoints {
+                    let dx = (minSpanPoints - unionRect.size.width) * 0.5
+                    unionRect = unionRect.insetBy(dx: -dx, dy: 0)
+                }
+                if unionRect.size.height < minSpanPoints {
+                    let dy = (minSpanPoints - unionRect.size.height) * 0.5
+                    unionRect = unionRect.insetBy(dx: 0, dy: -dy)
+                }
+                mapView.setVisibleMapRect(
+                    unionRect,
+                    edgePadding: NSEdgeInsets(top: 80, left: 80, bottom: 80, right: 100),
+                    animated: true
+                )
+                return
+            } else if let st = tracked.first {
                 region = MKCoordinateRegion(
                     center: CLLocationCoordinate2D(latitude: st.latitude, longitude: st.longitude),
                     span: MKCoordinateSpan(latitudeDelta: 4.0, longitudeDelta: 4.0)
@@ -1036,8 +1062,8 @@ struct StationMapView: View {
                         .frame(width: 26, height: 24)
                 }
                 .buttonStyle(.plain)
-                .disabled(vm.selectedStationID == nil)
-                .help("Center Map on Selected Station")
+                .disabled(vm.selectedStationID == nil && vm.activeExtraSlots.allSatisfy { $0.stationID == nil })
+                .help(vm.trackedStationCount > 1 ? "Center Map on Tracked Stations" : "Center Map on Selected Station")
 
                 Divider().frame(width: 20)
 

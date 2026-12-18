@@ -272,6 +272,31 @@ public final class SeismicMonitorViewModel {
     public var isLoadingStations: Bool = false
     public var showSidebar: Bool = true { didSet { saveState() } }
     public var selectedMainTab: MainDetailTab = .stations1to4
+    public var isStations1to4WindowOpen: Bool = false { didSet { reconcileSelectedMainTab() } }
+    public var isStations5to8WindowOpen: Bool = false { didSet { reconcileSelectedMainTab() } }
+
+    public func reconcileSelectedMainTab() {
+        switch selectedMainTab {
+        case .map:
+            break
+        case .stations1to4:
+            if isStations1to4WindowOpen {
+                if trackedStationCount > 4 && !isStations5to8WindowOpen {
+                    selectedMainTab = .stations5to8
+                } else {
+                    selectedMainTab = .map
+                }
+            }
+        case .stations5to8:
+            if trackedStationCount <= 4 || isStations5to8WindowOpen {
+                if !isStations1to4WindowOpen {
+                    selectedMainTab = .stations1to4
+                } else {
+                    selectedMainTab = .map
+                }
+            }
+        }
+    }
     public var showStationMap: Bool = true { didSet { saveState() } }
     public var showStationsOnMap: Bool = true { didSet { saveState() } }
     public var showSpectrogram: Bool = true { didSet { saveState(); refreshVisibleState() } }

@@ -92,49 +92,37 @@ private struct MainDetailView: View {
                 }
             }
 
-            // Tab bar: Map | Stations 1–4 | (Stations 5–8)
+            // Tab bar: Map | (Stations 1–4) | (Stations 5–8)
+            let showTab1to4 = !vm.isStations1to4WindowOpen
+            let showTab5to8 = vm.trackedStationCount > 4 && !vm.isStations5to8WindowOpen
+            let visibleTabCount = 1 + (showTab1to4 ? 1 : 0) + (showTab5to8 ? 1 : 0)
             HStack {
                 Picker("View", selection: $vm.selectedMainTab) {
                     Label("Map", systemImage: "map").tag(MainDetailTab.map)
-                    Label(
-                        vm.trackedStationCount > 4 ? "Stations 1–4" : "Waveforms",
-                        systemImage: "waveform.path.ecg"
-                    ).tag(MainDetailTab.stations1to4)
-                    if vm.trackedStationCount > 4 {
+                    if showTab1to4 {
+                        Label(
+                            vm.trackedStationCount > 4 ? "Stations 1–4" : "Waveforms",
+                            systemImage: "waveform.path.ecg"
+                        ).tag(MainDetailTab.stations1to4)
+                    }
+                    if showTab5to8 {
                         Label("Stations 5–8", systemImage: "waveform.path.ecg")
                             .tag(MainDetailTab.stations5to8)
                     }
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(maxWidth: vm.trackedStationCount > 4 ? 380 : 240)
+                .frame(maxWidth: visibleTabCount == 3 ? 380 : (visibleTabCount == 2 ? 240 : 120))
                 Spacer()
-                if vm.selectedMainTab == .map {
-                    if vm.trackedStationCount > 4 {
-                        Menu {
-                            Button("Stations 1–4") {
-                                openWindow(id: "stations-1-4")
-                            }
-                            Button("Stations 5–8") {
-                                openWindow(id: "stations-5-8")
-                            }
-                        } label: {
-                            Label("Open Stations Window", systemImage: "macwindow.badge.plus")
-                        }
-                        .menuStyle(.borderedButton)
-                        .controlSize(.small)
-                    } else {
-                        Button {
-                            openWindow(id: "stations-1-4")
-                        } label: {
-                            Label("Open Waveforms Window", systemImage: "macwindow.badge.plus")
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                    }
-                } else {
-                    let targetWindowID = vm.selectedMainTab == .stations5to8 ? "stations-5-8" : "stations-1-4"
+                if vm.selectedMainTab != .map {
+                    let is5to8 = vm.selectedMainTab == .stations5to8
+                    let targetWindowID = is5to8 ? "stations-5-8" : "stations-1-4"
                     Button {
+                        if is5to8 {
+                            vm.isStations5to8WindowOpen = true
+                        } else {
+                            vm.isStations1to4WindowOpen = true
+                        }
                         openWindow(id: targetWindowID)
                     } label: {
                         Label("Open in Window", systemImage: "macwindow.badge.plus")
@@ -150,21 +138,22 @@ private struct MainDetailView: View {
                 case .map:
                     StationMapView(vm: vm)
                         .clipped()
-                case .stations1to4:
+                case .stations1to4 where !vm.isStations1to4WindowOpen:
                     WaveformStackView(vm: vm, stationRange: 0..<4)
                         .clipped()
-                case .stations5to8:
+                case .stations5to8 where !vm.isStations5to8WindowOpen:
                     WaveformStackView(vm: vm, stationRange: 4..<8)
+                        .clipped()
+                default:
+                    StationMapView(vm: vm)
                         .clipped()
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .padding(14)
-        .onChange(of: vm.trackedStationCount) { _, newCount in
-            if newCount <= 4 && vm.selectedMainTab == .stations5to8 {
-                vm.selectedMainTab = .stations1to4
-            }
+        .onChange(of: vm.trackedStationCount) { _, _ in
+            vm.reconcileSelectedMainTab()
         }
         .onChange(of: vm.selectedEarthquake?.id) { _, newID in
             if newID != nil {
@@ -573,9 +562,64 @@ private struct MetricsStripView: View {
     }
 }
 
+private struct WindowLifecycleObserver: NSViewRepresentable {
+    let onOpen: @MainActor () -> Void
+    let onClose: @MainActor () -> Void
+
+    final class Coordinator {
+        var closeObserver: NSObjectProtocol?
+        weak var observedWindow: NSWindow?
+
+        deinit {
+            if let closeObserver {
+                NotificationCenter.default.removeObserver(closeObserver)
+            }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        let coordinator = context.coordinator
+        DispatchQueue.main.async { [weak view] in
+            guard let window = view?.window else { return }
+            if window.isVisible {
+                onOpen()
+            }
+            if coordinator.observedWindow !== window {
+                if let existing = coordinator.closeObserver {
+                    NotificationCenter.default.removeObserver(existing)
+                }
+                coordinator.observedWindow = window
+                coordinator.closeObserver = NotificationCenter.default.addObserver(
+                    forName: NSWindow.willCloseNotification,
+                    object: window,
+                    queue: .main
+                ) { _ in
+                    Task { @MainActor in
+                        onClose()
+                    }
+                }
+            }
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {}
+}
+
 struct StationWindowView: View {
     @Bindable var vm: SeismicMonitorViewModel
     let stationRange: Range<Int>
+
+    private func setWindowOpen(_ isOpen: Bool) {
+        if stationRange.lowerBound == 0 {
+            vm.isStations1to4WindowOpen = isOpen
+        } else {
+            vm.isStations5to8WindowOpen = isOpen
+        }
+    }
 
     var body: some View {
         Group {
@@ -592,6 +636,14 @@ struct StationWindowView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(12)
         .preferredColorScheme(vm.appTheme.colorScheme)
+        .background(
+            WindowLifecycleObserver(
+                onOpen: { setWindowOpen(true) },
+                onClose: { setWindowOpen(false) }
+            )
+        )
+        .onAppear { setWindowOpen(true) }
+        .onDisappear { setWindowOpen(false) }
     }
 }
 
